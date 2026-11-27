@@ -219,28 +219,37 @@ export class Dimensions {
       // whole part seen at an angle.
       const list = frame.primary
         ? [
-            { a: F.bbox.min.getComponent(A), b0: null, b1: null },
-            { a: F.bbox.max.getComponent(A), b0: null, b1: null },
+            { a: F.bbox.min.getComponent(A), b0: null, b1: null, w: 0 },
+            { a: F.bbox.max.getComponent(A), b0: null, b1: null, w: 0 },
           ]
         : [];
+      // w: how much this position matters: the length of the edges there relative to the
+      // part (whether seen as a line or end-on, as profile corners in a side view), and holes.
       for (const l of lines) {
         if (l.axis !== A) {
-          list.push({ a: l.a[A], b0: Math.min(l.a[B], l.b[B]), b1: Math.max(l.a[B], l.b[B]) });
+          const len = Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1], l.b[2] - l.a[2]) / F.ext;
+          list.push({
+            a: l.a[A],
+            b0: Math.min(l.a[B], l.b[B]),
+            b1: Math.max(l.a[B], l.b[B]),
+            w: len,
+          });
         }
       }
       for (const c of circles) {
         if (c.axis === k) {
-          list.push({ a: c.center[A], b0: c.center[B] - c.r, b1: c.center[B] + c.r });
+          list.push({ a: c.center[A], b0: c.center[B] - c.r, b1: c.center[B] + c.r, w: 0.6 });
         } else if (c.axis === B) {
           // Edge-on, seen as a line across A: its two ends.
-          list.push({ a: c.center[A] - c.r, b0: c.center[B], b1: c.center[B] });
-          list.push({ a: c.center[A] + c.r, b0: c.center[B], b1: c.center[B] });
+          list.push({ a: c.center[A] - c.r, b0: c.center[B], b1: c.center[B], w: 0.2 });
+          list.push({ a: c.center[A] + c.r, b0: c.center[B], b1: c.center[B], w: 0.2 });
         } else if (c.axis === A) {
           // Edge-on, seen as a line along B: its plane (e.g. the top of a peg).
-          list.push({ a: c.center[A], b0: c.center[B] - c.r, b1: c.center[B] + c.r });
+          list.push({ a: c.center[A], b0: c.center[B] - c.r, b1: c.center[B] + c.r, w: 0.3 });
         }
       }
-      stations[A] = mergeStations(list, tol, frame.primary);
+      const merged = mergeStations(list, tol, frame.primary);
+      stations[A] = selectStations(merged, frame.primary);
     }
 
     const data = {
@@ -249,12 +258,12 @@ export class Dimensions {
       i,
       j,
       stations,
-      circles: groupCurves(
-        circles.filter((c) => c.axis === k),
-        i,
-        j
+      // Callouts: the most repeated / largest few; radii tiny next to the part are noise.
+      circles: rankGroups(groupCurves(circles.filter((c) => c.axis === k), i, j), MAX_HOLE_GROUPS),
+      arcs: rankGroups(
+        groupCurves(arcs.filter((c) => c.r >= MIN_RADIUS * F.ext), i, j),
+        MAX_ARC_GROUPS
       ),
-      arcs: groupCurves(arcs, i, j),
     };
     frame.views.set(key, data);
     return data;
@@ -683,6 +692,7 @@ function mergeStations(list, tol, bboxEnds) {
       if (bboxEnds && s.b0 === null) {
         last.a = s.a; // the bounding-box end is the position to keep
       }
+      last.w += s.w;
       if (s.b0 !== null) {
         last.b0 = last.b0 === null ? s.b0 : Math.min(last.b0, s.b0);
         last.b1 = last.b1 === null ? s.b1 : Math.max(last.b1, s.b1);
@@ -698,16 +708,68 @@ function mergeStations(list, tol, bboxEnds) {
   return out;
 }
 
-// Group curves by radius, after dropping ones that coincide in this projection
+// Keep only the positions worth dimensioning (stations are sorted and merged).
+// Primary: the bounding-box ends, plus up to PRIMARY_PICKS interior positions.
+// Auxiliary: up to AUX_PICKS + 2 positions in total; the outermost picked become the ends.
+// Positions are picked by weight (visible edge length, holes), each at least
+// MIN_GAP of the span away from those already picked, and only above MIN_WEIGHT.
+const PRIMARY_PICKS = 4;
+const AUX_PICKS = 1;
+const MIN_GAP = 0.03;
+const MIN_WEIGHT = { primary: 0.12, aux: 0.2 };
+const AUX_END_WEIGHT = 0.05;
+
+function selectStations(st, primary) {
+  if (st.length < 2) {
+    return st;
+  }
+  const span = st[st.length - 1].a - st[0].a || 1;
+  const minW = primary ? MIN_WEIGHT.primary : MIN_WEIGHT.aux;
+  // Ends: the bounding box (primary) or the outermost qualifying features (auxiliary).
+  let ends = [st[0], st[st.length - 1]];
+  if (!primary) {
+    const strong = st.filter((s) => s.w >= minW);
+    if (strong.length < 2) {
+      return [];
+    }
+    // The ends may reach out to weaker features (a short edge at the tip of a slanted
+    // support), so the overall length along the slant isn't cut short.
+    const reach = st.filter((s) => s.w >= AUX_END_WEIGHT);
+    ends = [reach[0], reach[reach.length - 1]];
+  }
+  const picked = ends.slice();
+  const budget = (primary ? PRIMARY_PICKS : AUX_PICKS) + 2;
+  const candidates = st
+    .filter((s) => s !== ends[0] && s !== ends[1] && s.w >= minW)
+    .sort((x, y) => y.w - x.w);
+  for (const s of candidates) {
+    if (picked.length >= budget) break;
+    if (picked.every((p) => Math.abs(p.a - s.a) >= MIN_GAP * span)) {
+      picked.push(s);
+    }
+  }
+  picked.sort((x, y) => x.a - y.a);
+  return picked;
+}
+
+const MAX_HOLE_GROUPS = 3;
+const MAX_ARC_GROUPS = 2;
+const MIN_RADIUS = 0.03; // of the part size
+
+function rankGroups(groups, max) {
+  return groups.sort((x, y) => y.count - x.count || y.r - x.r).slice(0, max);
+}
+
+// Group curves by radius (to 0.1), after dropping ones that coincide in this projection
 // (e.g. the top and bottom rim of the same hole).
 function groupCurves(curves, i, j) {
   const seen = new Set();
   const groups = new Map();
   for (const c of curves) {
-    const id = [c.center[i], c.center[j], c.r].map((v) => Math.round(v * 100)).join(',');
+    const id = [c.center[i], c.center[j], c.r].map((v) => Math.round(v * 10)).join(',');
     if (seen.has(id)) continue;
     seen.add(id);
-    const rk = Math.round(c.r * 100);
+    const rk = Math.round(c.r * 10);
     if (!groups.has(rk)) groups.set(rk, { r: c.r, count: 0, members: [] });
     const g = groups.get(rk);
     g.count++;
