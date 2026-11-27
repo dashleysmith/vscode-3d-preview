@@ -3,7 +3,7 @@
   "publisher": "scadkit",
   "displayName": "vscode-3d-preview (scadkit fork, with dimensions)",
   "description": "VS Code 3D Preview",
-  "version": "0.2.6-scadkit.3",
+  "version": "0.2.6-scadkit.4",
   "icon": "logo.png",
   "homepage": "https://github.com/tatsy/vscode-3d-preview",
   "repository": {
@@ -158,21 +158,6 @@
             "-Z"
           ],
           "description": "Axis of the file's coordinate system that points up in the viewer. Use \"+Z\" for Z-up data such as Blender exports and \"-Y\" for OpenCV/COLMAP conventions."
-        },
-        "3dpreview.measureUnit": {
-          "type": "string",
-          "default": "mm",
-          "description": "Unit suffix shown on measurements (display only; values are in file units)."
-        },
-        "3dpreview.measureSnap": {
-          "type": "boolean",
-          "default": true,
-          "description": "Snap measure points to the nearest triangle vertex when clicking close to one."
-        },
-        "3dpreview.showSize": {
-          "type": "boolean",
-          "default": false,
-          "description": "Show the model's bounding-box size (in file coordinates) on start."
         },
         "3dpreview.showDimensions": {
           "type": "boolean",

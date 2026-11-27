@@ -4,6 +4,12 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.4
+
+- Remove the point-to-point measure tool (and the `measureUnit`, `measureSnap` and `showSize` settings); blueprint dimensions replace it.
+- Alt can be pressed in the middle of a rotate-drag to start snapping to axis views (previously only Alt held from the start worked).
+- Perspective: dimension offsets are laid out in model units in the drawing plane, so extension and dimension lines stay aligned instead of drifting apart.
+
 ## v0.2.6-scadkit.3
 
 - Dimensions no longer need an exact axis view: each axis view is drawn until it is nearly edge-on (full up to 50° off its axis, gone at 68°), so oblique and iso views show two or three at once. Each axis is dimensioned once, by the most face-on view, in the bounding-box face nearest the camera. Ø/R callouts appear within 25° of face-on.

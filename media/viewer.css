@@ -40,44 +40,6 @@ body {
     from { bottom: 30px; opacity: 1; }
     to { bottom: 0; opacity: 0; }
 }
-#measureLayer {
-    position: fixed;
-    inset: 0;
-    pointer-events: none;
-    z-index: 2;
-}
-
-.measureLabel {
-    position: fixed;
-    transform: translate(-50%, -130%);
-    background: rgba(20, 20, 20, 0.85);
-    color: #ffe066;
-    font: 12px/1.3 Consolas, Monospace;
-    padding: 2px 6px;
-    border-radius: 4px;
-    white-space: nowrap;
-}
-
-#measureReadout {
-    display: none;
-    position: fixed;
-    left: 8px;
-    bottom: 8px;
-    z-index: 2;
-    max-height: 40vh;
-    overflow-y: auto;
-    background: rgba(20, 20, 20, 0.85);
-    color: #e8e8e8;
-    font: 12px/1.5 Consolas, Monospace;
-    padding: 6px 10px;
-    border-radius: 6px;
-    pointer-events: none;
-}
-
-#measureReadout b { color: #ffe066; }
-#measureReadout .dim { color: #aaaaaa; }
-#measureReadout .hint { color: #8ab4f8; margin-top: 2px; }
-
 #dimensionLayer {
     display: none;
     position: fixed;

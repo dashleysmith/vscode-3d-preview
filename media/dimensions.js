@@ -366,15 +366,28 @@ export class Dimensions {
         const st = data.stations[A];
         const chain = st.length > 2 && st.length <= MAX_CHAIN;
         const overallRow = chain ? 1 : 0;
-        const rowPoint = (a, row) => add(proj(pt(A, a, B, side)), o, GAP + row * ROW);
+        // Offsets are laid out in model units along B (outward), sized from the pixel
+        // scale at the part's edge, so that the drawing stays consistent in perspective.
+        const outward = useMax ? 1 : -1;
+        const pxPerUnit =
+          Math.hypot(
+            ...(() => {
+              const q = proj(pt(A, aMid, B, side + outward * F.ext * 0.1));
+              const p = proj(pt(A, aMid, B, side));
+              return [q.x - p.x, q.y - p.y];
+            })()
+          ) /
+            (F.ext * 0.1) || 1;
+        const bAt = (b, px) => b + (outward * px) / pxPerUnit;
+        const rowPoint = (a, row, extra = 0) => proj(pt(A, a, B, bAt(side, GAP + row * ROW + extra)));
 
         // extension lines
         st.forEach((s, idx) => {
           const isEnd = idx === 0 || idx === st.length - 1;
           const row = isEnd ? overallRow : 0;
           const nearB = s.b0 === null ? side : useMax ? s.b1 : s.b0;
-          const from = add(proj(pt(A, s.a, B, nearB)), o, EXT_GAP);
-          const to = add(rowPoint(s.a, row), o, EXT_OVER);
+          const from = proj(pt(A, s.a, B, bAt(nearB, EXT_GAP)));
+          const to = rowPoint(s.a, row, EXT_OVER);
           out.push(line(from, to, color, 0.6));
         });
 

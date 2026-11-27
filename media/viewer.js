@@ -8,7 +8,6 @@ import { WireframeGeometry2 } from './three/lines/WireframeGeometry2.js';
 import Stats from './three/libs/stats.module.js';
 import * as BufferGeometryUtils from './three/utils/BufferGeometryUtils.js';
 import * as utils from './utils.js';
-import { Measure } from './measure.js';
 import { Dimensions } from './dimensions.js';
 
 // Largest on-screen point size (in pixels) when size attenuation is disabled.
@@ -74,14 +73,6 @@ class Viewer {
       size: 2000,
       unit: 1,
     };
-    this.params.measure = {
-      enabled: false,
-      snap: this.params.measureSnap !== false,
-      showSize: this.params.showSize === true,
-      unit: this.params.measureUnit ?? 'mm',
-      clear: () => this.measure && this.measure.clear(),
-    };
-    this.measure = null;
     this.params.dimensions = {
       enabled: this.params.showDimensions === true,
       color: this.params.dimensionColor || '#4fc3f7',
@@ -157,11 +148,10 @@ class Viewer {
   mainloop() {
     this.stats.begin();
     requestAnimationFrame(this.mainloop.bind(this));
-    this.controls.update();
-    this.renderer.render(this.scene, this.camera);
-    if (this.measure) {
-      this.measure.updateLabels();
+    if (!this.snapDragging) {
+      this.controls.update();
     }
+    this.renderer.render(this.scene, this.camera);
     if (this.dimensions) {
       this.dimensions.update();
     }
@@ -402,22 +392,33 @@ class Viewer {
   }
 
   // Alt + left drag: rotate like the normal controls, but the view snaps to the nearest
-  // axis view (front/back/left/right/top/bottom). Zoom and target are kept.
+  // axis view (front/back/left/right/top/bottom). Zoom and target are kept. Alt can be
+  // held from the start or pressed in the middle of a normal rotate-drag; snapping then
+  // lasts until the button is released.
   setupSnapDrag() {
     const el = this.renderer.domElement;
     const AXIS_DIRS = [
       [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
     ].map((d) => new THREE.Vector3(...d));
     const SPEED = 0.008; // radians per pixel
-    let drag = null;
+    let press = null; // left button held: { id, x, y } (latest position)
+    let drag = null; // snapping in progress
 
     const nearest = (v, candidates) =>
       candidates.reduce((a, b) => (b.dot(v) > a.dot(v) ? b : a));
 
+    // Trackball keeps rotating from its last mouse delta (inertia); stop it.
+    const stopInertia = () => {
+      const c = this.controls;
+      if (c && c._movePrev && c._moveCurr) {
+        c._movePrev.copy(c._moveCurr);
+      }
+    };
+
     const snap = (dir) => {
       const axis = nearest(dir, AXIS_DIRS);
       // Side views keep world up; top/bottom keep whichever horizontal axis is
-      // closest to the screen-up the drag started with.
+      // closest to the screen-up the snapping started with.
       const up =
         Math.abs(axis.y) > 0.5
           ? nearest(drag.up, AXIS_DIRS.filter((d) => Math.abs(d.y) < 0.5))
@@ -429,61 +430,101 @@ class Viewer {
       }
     };
 
+    const begin = (x, y, controlsSawDown) => {
+      const cam = this.camera;
+      const target = this.controls.target;
+      drag = {
+        x,
+        y,
+        controlsSawDown,
+        dir: cam.position.clone().sub(target).normalize(),
+        dist: cam.position.distanceTo(target),
+        up: new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion),
+        right: new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion),
+        snapped: null,
+      };
+      this.controls.enabled = false;
+      this.snapDragging = true;
+      stopInertia();
+      snap(drag.dir);
+    };
+
+    const moveTo = (x, y) => {
+      const dir = drag.dir
+        .clone()
+        .applyAxisAngle(drag.up, -(x - drag.x) * SPEED)
+        .applyAxisAngle(drag.right, -(y - drag.y) * SPEED);
+      snap(dir);
+    };
+
     el.addEventListener(
       'pointerdown',
       (e) => {
-        if (e.button !== 0 || !e.altKey || !this.controls) {
+        if (e.button !== 0 || !this.controls) {
           return;
         }
+        press = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        if (!e.altKey) {
+          return; // normal drag; may turn into snapping if Alt is pressed later
+        }
+        // Keep the controls from starting their own drag.
         e.preventDefault();
         e.stopImmediatePropagation();
-        const cam = this.camera;
-        const target = this.controls.target;
-        drag = {
-          x: e.clientX,
-          y: e.clientY,
-          dir: cam.position.clone().sub(target).normalize(),
-          dist: cam.position.distanceTo(target),
-          up: new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion),
-          right: new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion),
-          snapped: null,
-        };
         try {
           el.setPointerCapture(e.pointerId);
         } catch {
           // not an active pointer (synthetic event); dragging still works inside the canvas
         }
-        this.controls.enabled = false;
-        snap(drag.dir);
+        begin(e.clientX, e.clientY, false);
       },
       { capture: true }
     );
     el.addEventListener(
       'pointermove',
       (e) => {
-        if (!drag) {
+        if (!press || e.pointerId !== press.id) {
           return;
         }
-        e.stopImmediatePropagation();
-        const dir = drag.dir
-          .clone()
-          .applyAxisAngle(drag.up, -(e.clientX - drag.x) * SPEED)
-          .applyAxisAngle(drag.right, -(e.clientY - drag.y) * SPEED);
-        snap(dir);
+        press.x = e.clientX;
+        press.y = e.clientY;
+        if (!drag && e.altKey) {
+          begin(e.clientX, e.clientY, true);
+        }
+        if (drag) {
+          e.stopImmediatePropagation();
+          moveTo(e.clientX, e.clientY);
+        }
       },
       { capture: true }
     );
+    // Alt pressed mid-drag without moving the mouse: snap right away.
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Alt' && press && !drag && this.controls) {
+        begin(press.x, press.y, true);
+      }
+    });
     const end = (e) => {
+      if (!press || e.pointerId !== press.id) {
+        return;
+      }
+      press = null;
       if (!drag) {
         return;
       }
-      e.stopImmediatePropagation();
+      const sawDown = drag.controlsSawDown;
       drag = null;
+      this.snapDragging = false;
+      stopInertia();
+      // Re-enable before the controls see this pointerup, so that a drag they started
+      // is finished cleanly (pointer capture released, state reset).
       this.controls.enabled = true;
-      try {
-        el.releasePointerCapture(e.pointerId);
-      } catch {
-        // was never captured
+      if (!sawDown) {
+        e.stopImmediatePropagation();
+        try {
+          el.releasePointerCapture(e.pointerId);
+        } catch {
+          // was never captured
+        }
       }
     };
     el.addEventListener('pointerup', end, { capture: true });
@@ -628,9 +669,6 @@ class Viewer {
             this.axesHelper = null; // rebuilt at the new size
           }
           this.updateHelpers();
-          if (this.measure) {
-            this.measure.rebuildScale();
-          }
           if (this.dimensions) {
             this.dimensions.rebuild();
           }
@@ -869,23 +907,6 @@ class Viewer {
       .add(this.params.gridHelper, 'unit')
       .name('unit')
       .onChange(() => this.updateHelpers());
-
-    // Measuring
-    this.measure = new Measure(this);
-    const measureFolder = this.gui.addFolder('Measure');
-    if (!this.params.measure.enabled && !this.params.measure.showSize) {
-      measureFolder.close();
-    }
-    measureFolder
-      .add(this.params.measure, 'enabled')
-      .name('measure (click 2 pts)')
-      .onChange((v) => this.measure.setEnabled(v));
-    measureFolder.add(this.params.measure, 'snap').name('snap to vertices');
-    measureFolder
-      .add(this.params.measure, 'showSize')
-      .name('show size')
-      .onChange(() => this.measure.updateReadout());
-    measureFolder.add(this.params.measure, 'clear').name('clear measurements');
 
     if (this.params.hideControlsOnStart) {
       this.gui.close();
