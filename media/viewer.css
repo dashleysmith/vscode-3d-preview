@@ -66,6 +66,8 @@ body {
     color: var(--text-color);
     font: inherit;
     cursor: pointer;
+    padding: 0 2px;
+    white-space: nowrap;
 }
 
 .viewGrid button:hover {

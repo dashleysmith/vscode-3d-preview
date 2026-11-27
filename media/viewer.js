@@ -382,6 +382,40 @@ class Viewer {
     this.orientCamera(dir, up, dist);
   }
 
+  // Turn to a standard view about the current target, keeping the distance and zoom.
+  turnToView(name) {
+    const view = VIEWS[name];
+    if (!view || !this.controls) {
+      return;
+    }
+    const dist = this.camera.position.distanceTo(this.controls.target) || 1;
+    this.orientCamera(new THREE.Vector3(...view.dir).normalize(), new THREE.Vector3(...view.up), dist);
+  }
+
+  // Frame the whole part again (as the view buttons used to), keeping the direction.
+  resetZoom() {
+    if (!this.controls) {
+      return;
+    }
+    const cam = this.camera;
+    const box = this.worldBBox();
+    const center = utils.getBBoxCenter(box);
+    const radius = box.getSize(new THREE.Vector3()).length() / 2 || 1;
+    const dir = cam.position.clone().sub(this.controls.target).normalize();
+    let dist;
+    if (cam.isOrthographicCamera) {
+      dist = radius * 4;
+      cam.zoom = 1;
+      this.setOrthoFrustum(radius * 1.3);
+    } else {
+      dist = (radius * 1.3) / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2));
+    }
+    this.controls.target.copy(center);
+    cam.position.copy(center).addScaledVector(dir, dist);
+    cam.lookAt(center);
+    this.controls.update();
+  }
+
   // Put the camera at `dist` from the controls' target along world direction `dir`
   // (target -> camera), with `up` pointing up on screen.
   orientCamera(dir, up, dist) {
@@ -819,15 +853,6 @@ class Viewer {
       .addColor(this.params, 'wireframeColor')
       .name('Wireframe color')
       .onChange(() => this.updateRender());
-    this.gui.add(this.params.measurements, 'enabled').name('Measurements');
-    this.gui
-      .add(this.params.measurements, 'detail', 1, 5, 1)
-      .name('Measurement detail')
-      .onChange(() => this.measurements.refresh());
-    this.gui
-      .addColor(this.params.measurements, 'color')
-      .name('Measurement color')
-      .onChange(() => this.measurements.invalidate());
     this.gui
       .add(this.params, 'showMesh')
       .name('Mesh')
@@ -853,30 +878,32 @@ class Viewer {
       .name('Light intensity')
       .onChange(() => this.updateRender());
     this.gui
-      .add(this.params, 'cameraControls', { Trackball: 'trackball', Orbit: 'orbit' })
-      .name('Camera controls')
-      .onChange(() => this.setupControls());
-    this.gui
       .add(this.params, 'upAxis', Object.keys(UP_AXIS_ROTATIONS))
       .name('Up axis')
       .onChange(() => {
         this.applyUpAxis();
         this.updateHelpers();
       });
-    this.gui
+
+    // Camera: controls, projection, and view buttons laid out like an unfolded cube around
+    // the front face. A view button only turns the camera (zoom and pan are kept); Reset
+    // zoom frames the whole part again without turning.
+    const viewFolder = this.gui.addFolder('Camera');
+    viewFolder.open();
+    viewFolder
+      .add(this.params, 'cameraControls', { Trackball: 'trackball', Orbit: 'orbit' })
+      .name('Camera controls')
+      .onChange(() => this.setupControls());
+    viewFolder
       .add(this.params, 'projection', { Perspective: 'perspective', Orthographic: 'orthographic' })
       .name('Projection')
       .onChange((v) => this.setProjection(v));
-
-    // Camera views: buttons laid out like an unfolded cube around the front face.
-    const viewFolder = this.gui.addFolder('Camera views');
-    viewFolder.open();
     const grid = document.createElement('div');
     grid.className = 'viewGrid';
     const cells = [
       ['', 'top', '', 'iso'],
       ['left', 'front', 'right', 'back'],
-      ['', 'bottom', '', ''],
+      ['', 'bottom', '', 'reset'],
     ];
     for (const row of cells) {
       for (const name of row) {
@@ -885,9 +912,15 @@ class Viewer {
           continue;
         }
         const b = document.createElement('button');
-        b.textContent = name[0].toUpperCase() + name.slice(1);
-        b.title = name === 'iso' ? 'Isometric view' : `View from the ${name}`;
-        b.addEventListener('click', () => this.setView(name));
+        if (name === 'reset') {
+          b.textContent = 'Reset Zoom';
+          b.title = 'Fit the whole part in view, keeping the direction';
+          b.addEventListener('click', () => this.resetZoom());
+        } else {
+          b.textContent = name[0].toUpperCase() + name.slice(1);
+          b.title = name === 'iso' ? 'Isometric view' : `View from the ${name}`;
+          b.addEventListener('click', () => this.turnToView(name));
+        }
         grid.appendChild(b);
       }
     }
@@ -896,6 +929,18 @@ class Viewer {
     hint.className = 'viewHint';
     hint.textContent = 'Alt + drag snaps to the nearest view';
     viewFolder.$children.appendChild(hint);
+
+    const measureFolder = this.gui.addFolder('Measurements');
+    measureFolder.open();
+    measureFolder.add(this.params.measurements, 'enabled').name('Show measurements');
+    measureFolder
+      .add(this.params.measurements, 'detail', 1, 5, 1)
+      .name('Measurement detail')
+      .onChange(() => this.measurements.refresh());
+    measureFolder
+      .addColor(this.params.measurements, 'color')
+      .name('Measurement color')
+      .onChange(() => this.measurements.invalidate());
 
     let folder = this.gui.addFolder('Grid Helper');
     folder.open();

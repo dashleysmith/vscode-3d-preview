@@ -4,6 +4,11 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.15
+
+- Control panel rearranged: a "Camera" folder (was "Camera views") holds Camera controls, Projection and the view buttons; a "Measurements" folder holds Show measurements, Measurement detail and Measurement color.
+- View buttons only turn the camera to that view; zoom and pan are kept.
+- New "Reset Zoom" button (under Back): frames the whole part again, keeping the direction.
 ## v0.2.6-scadkit.14
 
 - Tilted frames also use faces square to their other tilted axis (the top of a leaning lip), so a lip's height reads seat to top (6), not seat to the start of its chamfer.
