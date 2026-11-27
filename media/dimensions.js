@@ -27,7 +27,7 @@ const AUX_HIDE_DEG = 20;
 // slivers); the bounding-box ends win.
 const MIN_STEP = 0.012;
 const DEPTH_RES = 1024; // depth-render resolution along the longer side
-const MAX_CHAIN = 14; // more stations than this: show the overall dimension only
+const FEATURE_W = 0.05; // weight each edge adds to its position, besides its length
 const GAP = 18; // px from the part outline to the first dimension line
 const ROW = 26; // px between dimension rows
 const EXT_GAP = 3; // px gap between feature and extension line
@@ -232,7 +232,7 @@ export class Dimensions {
             a: l.a[A],
             b0: Math.min(l.a[B], l.b[B]),
             b1: Math.max(l.a[B], l.b[B]),
-            w: len,
+            w: len + FEATURE_W,
           });
         }
       }
@@ -453,7 +453,7 @@ export class Dimensions {
         }
         const side = useMax ? bMax : bMin;
 
-        const chain = st.length > 2 && st.length <= MAX_CHAIN;
+        const chain = st.length > 2;
         const overallRow = chain ? 1 : 0;
         // Offsets are laid out in model units along B (outward), sized from the pixel
         // scale at the edge, so that the drawing stays consistent in perspective.
@@ -708,14 +708,12 @@ function mergeStations(list, tol, bboxEnds) {
   return out;
 }
 
-// Keep only the positions worth dimensioning (stations are sorted and merged).
-// Primary: the bounding-box ends, plus up to PRIMARY_PICKS interior positions.
-// Auxiliary: up to AUX_PICKS + 2 positions in total; the outermost picked become the ends.
-// Positions are picked by weight (visible edge length, holes), each at least
-// MIN_GAP of the span away from those already picked, and only above MIN_WEIGHT.
-const PRIMARY_PICKS = 4;
-const AUX_PICKS = 1;
-const MIN_GAP = 0.03;
+// Keep the positions worth dimensioning (stations are sorted and merged): every position
+// whose weight (visible edge length there, plus FEATURE_W per feature, so edges lining up
+// in one plane add up; holes) reaches MIN_WEIGHT. There is no cap on how many: a row of
+// slots or ribs is dimensioned in full. Primary frames always keep the bounding-box ends.
+// Auxiliary frames need two qualifying positions; their ends may reach out to weaker
+// features (a short edge at the tip of a slanted support) so the overall length isn't cut.
 const MIN_WEIGHT = { primary: 0.12, aux: 0.2 };
 const AUX_END_WEIGHT = 0.05;
 
@@ -723,31 +721,16 @@ function selectStations(st, primary) {
   if (st.length < 2) {
     return st;
   }
-  const span = st[st.length - 1].a - st[0].a || 1;
   const minW = primary ? MIN_WEIGHT.primary : MIN_WEIGHT.aux;
-  // Ends: the bounding box (primary) or the outermost qualifying features (auxiliary).
   let ends = [st[0], st[st.length - 1]];
   if (!primary) {
-    const strong = st.filter((s) => s.w >= minW);
-    if (strong.length < 2) {
+    if (st.filter((s) => s.w >= minW).length < 2) {
       return [];
     }
-    // The ends may reach out to weaker features (a short edge at the tip of a slanted
-    // support), so the overall length along the slant isn't cut short.
     const reach = st.filter((s) => s.w >= AUX_END_WEIGHT);
     ends = [reach[0], reach[reach.length - 1]];
   }
-  const picked = ends.slice();
-  const budget = (primary ? PRIMARY_PICKS : AUX_PICKS) + 2;
-  const candidates = st
-    .filter((s) => s !== ends[0] && s !== ends[1] && s.w >= minW)
-    .sort((x, y) => y.w - x.w);
-  for (const s of candidates) {
-    if (picked.length >= budget) break;
-    if (picked.every((p) => Math.abs(p.a - s.a) >= MIN_GAP * span)) {
-      picked.push(s);
-    }
-  }
+  const picked = st.filter((s) => s === ends[0] || s === ends[1] || (s.a > ends[0].a && s.a < ends[1].a && s.w >= minW));
   picked.sort((x, y) => x.a - y.a);
   return picked;
 }

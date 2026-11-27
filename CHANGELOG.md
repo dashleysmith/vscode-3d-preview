@@ -4,6 +4,10 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.8
+
+- No cap on how many positions an axis gets: every position with enough weight is dimensioned, so a row of slots, ribs or holes shows in full (previously at most 4 per axis, and chains over 14 positions fell back to the overall size). Each edge adds a fixed weight to its position on top of its length, so several edges lining up in one plane count strongly.
+
 ## v0.2.6-scadkit.7
 
 - Less clutter: dimension positions are graded by how much they matter (length of the visible edges there, holes) and only the strongest are dimensioned: the bounding box plus up to 4 interior positions per X/Y/Z axis, and up to 3 positions per tilted axis. Positions closer than 3% of the span to an already picked one are skipped.
