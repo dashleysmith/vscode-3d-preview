@@ -4,6 +4,9 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.17
+
+- Projection is two buttons (Perspective, Orthographic) instead of a drop-down; the one in use is highlighted.
 ## v0.2.6-scadkit.16
 
 - The model is only analysed for measurements once Show measurements is turned on (and again after the file changes, only while they're shown), so viewing without measurements costs nothing extra.

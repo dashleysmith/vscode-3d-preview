@@ -321,12 +321,22 @@ class Viewer {
     cam.updateProjectionMatrix();
   }
 
+  // Highlight the button of the projection in use.
+  markProjection() {
+    for (const [mode, b] of Object.entries(this.projectionButtons || {})) {
+      const on = mode === this.params.projection;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+  }
+
   // Switch between perspective and orthographic, keeping the view: same position,
   // orientation and target, with the visible height at the target preserved.
   setProjection(mode) {
     const from = this.camera;
     const to = mode === 'orthographic' ? this.orthoCamera : this.perspCamera;
     this.params.projection = to === this.orthoCamera ? 'orthographic' : 'perspective';
+    this.markProjection();
     if (from === to) {
       return;
     }
@@ -894,10 +904,23 @@ class Viewer {
       .add(this.params, 'cameraControls', { Trackball: 'trackball', Orbit: 'orbit' })
       .name('Camera controls')
       .onChange(() => this.setupControls());
-    viewFolder
-      .add(this.params, 'projection', { Perspective: 'perspective', Orthographic: 'orthographic' })
-      .name('Projection')
-      .onChange((v) => this.setProjection(v));
+    // Projection: one button each, the active one highlighted (setProjection keeps it current).
+    const proj = document.createElement('div');
+    proj.className = 'viewGrid projGrid';
+    this.projectionButtons = {};
+    for (const [mode, label] of [
+      ['perspective', 'Perspective'],
+      ['orthographic', 'Orthographic'],
+    ]) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.title = `${label} projection`;
+      b.addEventListener('click', () => this.setProjection(mode));
+      proj.appendChild(b);
+      this.projectionButtons[mode] = b;
+    }
+    viewFolder.$children.appendChild(proj);
+    this.markProjection();
     const grid = document.createElement('div');
     grid.className = 'viewGrid';
     const cells = [
