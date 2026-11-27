@@ -4,6 +4,16 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.2
+
+- Blueprint-style dimensions (`3dpreview.showDimensions`, key `D`). Shown while the camera looks along a coordinate axis (within 10°, fading out from 4°): overall size, chain dimensions between visible features (axis-aligned sharp edges, hole centres, edge-on cylinders), hole diameters (`4× Ø3.2`) and fillet radii (`4× R2`). Features hidden behind other geometry from that direction are left out, using a depth render of the mesh. Values are in file units and file coordinates. Colour: `3dpreview.dimensionColor`.
+- Orthographic projection (`3dpreview.projection`, key `5`) and standard views: front `1`, right `3`, top `7`, iso `0` (Shift for back/left/bottom), also as buttons in the "View & Dimensions" panel. With `upAxis` `+Z` they match OpenSCAD's views. `3dpreview.initialView` picks the view on open.
+- The point-to-point measure panel now starts collapsed.
+
+## v0.2.6-scadkit.1
+
+- Point-to-point measure tool with vertex snapping, and a bounding-box size readout.
+
 ## v0.2.6
 
 - Add the `3dpreview.upAxis` setting and GUI dropdown to choose which axis of the file points up (+X, -X, +Y, -Y, +Z, -Z). The model is rotated in place, the axes helper follows the file's coordinate system and the grid stays on the world floor ([#14](https://github.com/tatsy/vscode-3d-preview/issues/14)).

@@ -1,0 +1,294 @@
+import * as THREE from 'three';
+
+// Feature extraction for blueprint-style dimensions.
+//
+// Works on a welded, analysis-only copy of the triangle soup (STL carries no
+// connectivity), in the file's own coordinate system. Produces:
+//   lines   - sharp edges parallel to a coordinate axis
+//   circles - closed loops of sharp edges that fit a circle in an axis plane (holes, bosses)
+//   arcs    - open chains of sharp edges that fit a circular arc (rounded corners)
+// "Sharp" means the two adjacent faces meet at more than SHARP_ANGLE_DEG, which is above
+// the facet angle of any reasonably tessellated cylinder ($fn >= 16), so cylinder walls
+// do not turn into edges.
+
+const SHARP_ANGLE_DEG = 30;
+const AXIS_DOT = 0.9999; // |cos| for "parallel to an axis"
+const MIN_CIRCLE_POINTS = 8;
+const MIN_ARC_POINTS = 4; // 3 segments
+const MAX_ARC_STEP_DEG = 46; // larger steps are polygon corners, not a tessellated arc
+const MIN_ARC_SPAN_DEG = 20;
+
+export const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+
+export function otherAxes(k) {
+  return [(k + 1) % 3, (k + 2) % 3].sort();
+}
+
+export function extractFeatures(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.index;
+  geometry.computeBoundingBox();
+  const bbox = geometry.boundingBox.clone();
+  const size = bbox.getSize(new THREE.Vector3());
+  const ext = Math.max(size.x, size.y, size.z) || 1;
+
+  // --- weld vertices --------------------------------------------------------
+  const q = ext * 1e-6;
+  const keyToId = new Map();
+  const vx = [];
+  const remap = new Int32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const key = `${Math.round(x / q)},${Math.round(y / q)},${Math.round(z / q)}`;
+    let id = keyToId.get(key);
+    if (id === undefined) {
+      id = vx.length / 3;
+      keyToId.set(key, id);
+      vx.push(x, y, z);
+    }
+    remap[i] = id;
+  }
+  const nv = vx.length / 3;
+  const P = (id) => [vx[3 * id], vx[3 * id + 1], vx[3 * id + 2]];
+
+  // --- triangles, normals, edge adjacency ------------------------------------
+  const triCount = index ? index.count / 3 : pos.count / 3;
+  const corner = (t, c) => remap[index ? index.getX(3 * t + c) : 3 * t + c];
+  const normals = [];
+  const edges = new Map(); // a*nv+b (a<b) -> [triangle normal indices]
+  const minArea2 = (ext * 1e-9) ** 2;
+  for (let t = 0; t < triCount; t++) {
+    const a = corner(t, 0);
+    const b = corner(t, 1);
+    const c = corner(t, 2);
+    if (a === b || b === c || a === c) {
+      continue;
+    }
+    const pa = P(a);
+    const pb = P(b);
+    const pc = P(c);
+    const u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+    const v = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const len2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+    if (len2 < minArea2) {
+      continue;
+    }
+    const len = Math.sqrt(len2);
+    const ni = normals.length;
+    normals.push([n[0] / len, n[1] / len, n[2] / len]);
+    for (const [e0, e1] of [
+      [a, b],
+      [b, c],
+      [c, a],
+    ]) {
+      const key = e0 < e1 ? e0 * nv + e1 : e1 * nv + e0;
+      const list = edges.get(key);
+      if (list) {
+        list.push(ni);
+      } else {
+        edges.set(key, [ni]);
+      }
+    }
+  }
+
+  // --- sharp edges -------------------------------------------------------------
+  const cosSharp = Math.cos((SHARP_ANGLE_DEG * Math.PI) / 180);
+  const lines = [];
+  const adj = new Map(); // curve graph: vertex -> neighbour vertices
+  const link = (a, b) => {
+    if (!adj.has(a)) adj.set(a, []);
+    adj.get(a).push(b);
+  };
+  for (const [key, tris] of edges) {
+    let sharp = tris.length !== 2;
+    if (!sharp) {
+      const n1 = normals[tris[0]];
+      const n2 = normals[tris[1]];
+      sharp = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2] < cosSharp;
+    }
+    if (!sharp) {
+      continue;
+    }
+    const a = Math.floor(key / nv);
+    const b = key - a * nv;
+    const pa = P(a);
+    const pb = P(b);
+    const d = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+    const len = Math.hypot(d[0], d[1], d[2]);
+    let axis = -1;
+    for (let k = 0; k < 3; k++) {
+      if (Math.abs(d[k]) / len > AXIS_DOT) axis = k;
+    }
+    if (axis >= 0) {
+      lines.push({ axis, a: pa, b: pb });
+    } else {
+      link(a, b);
+      link(b, a);
+    }
+  }
+
+  // --- chains in the curve graph -> circles and arcs ------------------------------
+  const used = new Set();
+  const ek = (a, b) => (a < b ? a * nv + b : b * nv + a);
+  const walk = (start, next) => {
+    const ids = [start, next];
+    used.add(ek(start, next));
+    let cur = next;
+    while (adj.get(cur).length === 2) {
+      const n = adj.get(cur).find((x) => !used.has(ek(cur, x)));
+      if (n === undefined) break;
+      used.add(ek(cur, n));
+      ids.push(n);
+      cur = n;
+    }
+    return ids;
+  };
+  const chains = [];
+  for (const [v, ns] of adj) {
+    if (ns.length !== 2) {
+      for (const n of ns) {
+        if (!used.has(ek(v, n))) chains.push({ ids: walk(v, n), closed: false });
+      }
+    }
+  }
+  for (const [v, ns] of adj) {
+    for (const n of ns) {
+      if (!used.has(ek(v, n))) {
+        const ids = walk(v, n);
+        const closed = ids.length > 2 && ids[ids.length - 1] === v;
+        if (closed) ids.pop();
+        chains.push({ ids, closed });
+      }
+    }
+  }
+
+  const circles = [];
+  const arcs = [];
+  const planeTol = ext * 1e-5;
+  for (const chain of chains) {
+    const pts = chain.ids.map(P);
+    if (pts.length < (chain.closed ? MIN_CIRCLE_POINTS : MIN_ARC_POINTS)) {
+      continue;
+    }
+    const fit = fitCircle(pts, planeTol);
+    if (!fit) {
+      continue;
+    }
+    // Angular steps around the centre must be small and monotonic.
+    const [i, j] = otherAxes(fit.axis);
+    const angles = pts.map((p) => Math.atan2(p[j] - fit.center[j], p[i] - fit.center[i]));
+    let span = 0;
+    let sign = 0;
+    let ok = true;
+    const steps = chain.closed ? pts.length : pts.length - 1;
+    for (let s = 0; s < steps; s++) {
+      let da = angles[(s + 1) % pts.length] - angles[s];
+      da = Math.atan2(Math.sin(da), Math.cos(da));
+      if (sign === 0) sign = Math.sign(da);
+      if (Math.sign(da) !== sign || (Math.abs(da) * 180) / Math.PI > MAX_ARC_STEP_DEG) {
+        ok = false;
+        break;
+      }
+      span += Math.abs(da);
+    }
+    const spanDeg = (span * 180) / Math.PI;
+    if (!ok) {
+      continue;
+    }
+    if (chain.closed) {
+      if (Math.abs(spanDeg - 360) < 1) circles.push({ ...fit, pts });
+    } else if (spanDeg >= MIN_ARC_SPAN_DEG && spanDeg < 359) {
+      arcs.push({ ...fit, pts, mid: pts[Math.floor(pts.length / 2)] });
+    }
+  }
+
+  return { bbox, size, ext, lines, circles, arcs };
+}
+
+// Least-squares circle (Kasa fit) through points that share one axis coordinate.
+function fitCircle(pts, planeTol) {
+  let axis = -1;
+  for (let k = 0; k < 3; k++) {
+    const c0 = pts[0][k];
+    if (pts.every((p) => Math.abs(p[k] - c0) <= planeTol)) {
+      axis = k;
+      break;
+    }
+  }
+  if (axis < 0) {
+    return null;
+  }
+  const [i, j] = otherAxes(axis);
+  const n = pts.length;
+  let mx = 0;
+  let my = 0;
+  for (const p of pts) {
+    mx += p[i];
+    my += p[j];
+  }
+  mx /= n;
+  my /= n;
+  let sxx = 0, sxy = 0, syy = 0, sxz = 0, syz = 0, sz = 0, sx = 0, sy = 0;
+  for (const p of pts) {
+    const x = p[i] - mx;
+    const y = p[j] - my;
+    const z = x * x + y * y;
+    sxx += x * x;
+    sxy += x * y;
+    syy += y * y;
+    sx += x;
+    sy += y;
+    sxz += x * z;
+    syz += y * z;
+    sz += z;
+  }
+  // Solve [sxx sxy sx; sxy syy sy; sx sy n] [D E F]' = -[sxz syz sz]'
+  const sol = solve3(
+    [
+      [sxx, sxy, sx],
+      [sxy, syy, sy],
+      [sx, sy, n],
+    ],
+    [-sxz, -syz, -sz]
+  );
+  if (!sol) {
+    return null;
+  }
+  const cx = -sol[0] / 2;
+  const cy = -sol[1] / 2;
+  const r2 = cx * cx + cy * cy - sol[2];
+  if (!(r2 > 0)) {
+    return null;
+  }
+  const r = Math.sqrt(r2);
+  const tol = Math.max(r * 0.005, planeTol * 10);
+  for (const p of pts) {
+    if (Math.abs(Math.hypot(p[i] - mx - cx, p[j] - my - cy) - r) > tol) {
+      return null;
+    }
+  }
+  const center = [0, 0, 0];
+  center[axis] = pts[0][axis];
+  center[i] = cx + mx;
+  center[j] = cy + my;
+  return { axis, center, r };
+}
+
+function solve3(m, b) {
+  const a = m.map((row, r) => [...row, b[r]]);
+  for (let c = 0; c < 3; c++) {
+    let p = c;
+    for (let r = c + 1; r < 3; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+    if (Math.abs(a[p][c]) < 1e-12) return null;
+    [a[c], a[p]] = [a[p], a[c]];
+    for (let r = 0; r < 3; r++) {
+      if (r === c) continue;
+      const f = a[r][c] / a[c][c];
+      for (let k = c; k < 4; k++) a[r][k] -= f * a[c][k];
+    }
+  }
+  return [a[0][3] / a[0][0], a[1][3] / a[1][1], a[2][3] / a[2][2]];
+}

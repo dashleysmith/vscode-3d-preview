@@ -1,9 +1,9 @@
 {
   "name": "vscode-3d-preview",
   "publisher": "scadkit",
-  "displayName": "vscode-3d-preview (scadkit fork, with measuring)",
+  "displayName": "vscode-3d-preview (scadkit fork, with dimensions)",
   "description": "VS Code 3D Preview",
-  "version": "0.2.6-scadkit.1",
+  "version": "0.2.6-scadkit.2",
   "icon": "logo.png",
   "homepage": "https://github.com/tatsy/vscode-3d-preview",
   "repository": {
@@ -173,6 +173,40 @@
           "type": "boolean",
           "default": false,
           "description": "Show the model's bounding-box size (in file coordinates) on start."
+        },
+        "3dpreview.showDimensions": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show blueprint-style dimensions (overall size, feature positions, hole diameters, radii) when looking along a coordinate axis. Only features visible from that direction are dimensioned. Toggle with D."
+        },
+        "3dpreview.dimensionColor": {
+          "type": "string",
+          "default": "#4fc3f7",
+          "description": "Color of dimension lines and text."
+        },
+        "3dpreview.projection": {
+          "type": "string",
+          "default": "perspective",
+          "enum": [
+            "perspective",
+            "orthographic"
+          ],
+          "description": "Camera projection on start. Toggle with 5."
+        },
+        "3dpreview.initialView": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "iso",
+            "front",
+            "back",
+            "right",
+            "left",
+            "top",
+            "bottom"
+          ],
+          "description": "View on start. \"auto\" keeps the original corner view; the others match OpenSCAD's views when upAxis is +Z. Keys: 1 front, 3 right, 7 top, 0 iso (Shift for the opposite side)."
         },
         "3dpreview.cameraControls": {
           "type": "string",

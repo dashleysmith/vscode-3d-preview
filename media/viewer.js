@@ -9,6 +9,7 @@ import Stats from './three/libs/stats.module.js';
 import * as BufferGeometryUtils from './three/utils/BufferGeometryUtils.js';
 import * as utils from './utils.js';
 import { Measure } from './measure.js';
+import { Dimensions } from './dimensions.js';
 
 // Largest on-screen point size (in pixels) when size attenuation is disabled.
 // The point size slider is mapped onto [0, MAX_POINT_PIXEL_SIZE] in that mode.
@@ -23,6 +24,32 @@ const UP_AXIS_ROTATIONS = {
   '-Y': new THREE.Euler(Math.PI, 0, 0),
   '+Z': new THREE.Euler(-Math.PI / 2, 0, 0),
   '-Z': new THREE.Euler(Math.PI / 2, 0, 0),
+};
+
+// Standard views in world space (Y up, after the up-axis rotation): direction from the
+// target to the camera, and screen-up. With upAxis "+Z" they match OpenSCAD / scadkit's
+// render.ps1 views (front looks along file +Y, top looks down file -Z with +Y up).
+const ISO_DIR = [
+  Math.sin((25 * Math.PI) / 180) * Math.cos((35 * Math.PI) / 180),
+  Math.sin((35 * Math.PI) / 180),
+  Math.cos((25 * Math.PI) / 180) * Math.cos((35 * Math.PI) / 180),
+];
+const VIEWS = {
+  front: { dir: [0, 0, 1], up: [0, 1, 0] },
+  back: { dir: [0, 0, -1], up: [0, 1, 0] },
+  right: { dir: [1, 0, 0], up: [0, 1, 0] },
+  left: { dir: [-1, 0, 0], up: [0, 1, 0] },
+  top: { dir: [0, 1, 0], up: [0, 0, -1] },
+  bottom: { dir: [0, -1, 0], up: [0, 0, 1] },
+  iso: { dir: ISO_DIR, up: [0, 1, 0] },
+};
+
+// Keyboard shortcuts (numpad-style, like Blender). Shift picks the opposite view.
+const VIEW_KEYS = {
+  1: ['front', 'back'],
+  3: ['right', 'left'],
+  7: ['top', 'bottom'],
+  0: ['iso', 'iso'],
 };
 
 class Viewer {
@@ -55,6 +82,16 @@ class Viewer {
       clear: () => this.measure && this.measure.clear(),
     };
     this.measure = null;
+    this.params.dimensions = {
+      enabled: this.params.showDimensions === true,
+      color: this.params.dimensionColor || '#4fc3f7',
+    };
+    this.dimensions = null;
+    this.params.projection =
+      this.params.projection === 'orthographic' ? 'orthographic' : 'perspective';
+    this.params.views = Object.fromEntries(
+      Object.keys(VIEWS).map((name) => [name, () => this.setView(name)])
+    );
 
     // Three JS instances
     this.renderer = new THREE.WebGLRenderer({
@@ -85,13 +122,17 @@ class Viewer {
     this.model.name = 'model';
     this.scene.add(this.model);
 
-    // Camera
-    this.camera = new THREE.PerspectiveCamera(
+    // Cameras: one of each projection; this.camera is the active one.
+    this.perspCamera = new THREE.PerspectiveCamera(
       45.0,
       window.innerWidth / window.innerHeight,
       0.1,
       5000.0
     );
+    // Negative near plane: zooming an orthographic camera never moves it, so nothing
+    // in front of it should be clipped.
+    this.orthoCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, -5000.0, 5000.0);
+    this.camera = this.perspCamera;
 
     // Key light attached to the camera, so that it follows the view direction and
     // vertical surfaces stay shaded no matter how the model is rotated.
@@ -109,10 +150,13 @@ class Viewer {
   mainloop() {
     this.stats.begin();
     requestAnimationFrame(this.mainloop.bind(this));
-    this.renderer.render(this.scene, this.camera);
     this.controls.update();
+    this.renderer.render(this.scene, this.camera);
     if (this.measure) {
       this.measure.updateLabels();
+    }
+    if (this.dimensions) {
+      this.dimensions.update();
     }
     this.stats.end();
   }
@@ -258,9 +302,119 @@ class Viewer {
     }
   }
 
+  // Orthographic frustum showing halfHeight world units above and below the centre.
+  setOrthoFrustum(halfHeight) {
+    const aspect = window.innerWidth / window.innerHeight;
+    const cam = this.orthoCamera;
+    cam.top = halfHeight;
+    cam.bottom = -halfHeight;
+    cam.left = -halfHeight * aspect;
+    cam.right = halfHeight * aspect;
+    cam.updateProjectionMatrix();
+  }
+
+  // Switch between perspective and orthographic, keeping the view: same position,
+  // orientation and target, with the visible height at the target preserved.
+  setProjection(mode) {
+    const from = this.camera;
+    const to = mode === 'orthographic' ? this.orthoCamera : this.perspCamera;
+    this.params.projection = to === this.orthoCamera ? 'orthographic' : 'perspective';
+    if (from === to) {
+      return;
+    }
+    const target = this.controls
+      ? this.controls.target.clone()
+      : utils.getBBoxCenter(this.worldBBox());
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.perspCamera.fov / 2));
+    const offset = from.position.clone().sub(target);
+    const dist = offset.length() || 1;
+
+    if (to.isOrthographicCamera) {
+      to.zoom = 1;
+      this.setOrthoFrustum(dist * tanHalfFov);
+      to.position.copy(from.position);
+    } else {
+      const halfHeight = from.top / from.zoom;
+      to.position.copy(target).addScaledVector(offset.normalize(), halfHeight / tanHalfFov);
+    }
+    to.up.copy(from.up);
+    to.quaternion.copy(from.quaternion);
+
+    to.add(this.cameraLight);
+    to.add(this.cameraLight.target);
+    this.scene.remove(from);
+    this.scene.add(to);
+    this.camera = to;
+    this.setupControls();
+  }
+
+  // Jump to a standard view (front/back/left/right/top/bottom/iso), framing the model.
+  setView(name) {
+    const view = VIEWS[name];
+    if (!view || !this.controls) {
+      return;
+    }
+    const box = this.worldBBox();
+    const center = utils.getBBoxCenter(box);
+    const radius = box.getSize(new THREE.Vector3()).length() / 2 || 1;
+    const dir = new THREE.Vector3(...view.dir).normalize();
+    const up = new THREE.Vector3(...view.up);
+    const cam = this.camera;
+
+    let dist;
+    if (cam.isOrthographicCamera) {
+      dist = radius * 4;
+      cam.zoom = 1;
+      // Leave room around the part for dimension lines.
+      this.setOrthoFrustum(radius * 1.3);
+    } else {
+      dist = (radius * 1.3) / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2));
+    }
+    cam.position.copy(center).addScaledVector(dir, dist);
+
+    if (this.params.cameraControls === 'orbit') {
+      // OrbitControls always keeps world +Y up. For top/bottom views, nudge the camera
+      // off the pole so that the requested screen-up results.
+      cam.up.set(0, 1, 0);
+      if (Math.abs(dir.y) > 0.999) {
+        cam.position.addScaledVector(up, -Math.sign(dir.y) * dist * 1e-4);
+      }
+    } else {
+      cam.up.copy(up);
+    }
+    cam.lookAt(center);
+    this.controls.target.copy(center);
+    this.controls.update();
+  }
+
+  onKeyDown(e) {
+    const t = e.target;
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      return;
+    }
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) {
+      return;
+    }
+    const digit = /^(?:Digit|Numpad)(\d)$/.exec(e.code);
+    if (digit && VIEW_KEYS[digit[1]]) {
+      this.setView(VIEW_KEYS[digit[1]][e.shiftKey ? 1 : 0]);
+    } else if (digit && digit[1] === '5') {
+      this.setProjection(this.params.projection === 'orthographic' ? 'perspective' : 'orthographic');
+    } else if (e.code === 'KeyD') {
+      this.params.dimensions.enabled = !this.params.dimensions.enabled;
+    } else {
+      return;
+    }
+    if (this.gui) {
+      this.gui.controllersRecursive().forEach((c) => c.updateDisplay());
+    }
+    e.preventDefault();
+  }
+
   onWindowResize() {
-    this.camera.aspect = window.innerWidth / window.innerHeight;
-    this.camera.updateProjectionMatrix();
+    this.perspCamera.aspect = window.innerWidth / window.innerHeight;
+    this.perspCamera.updateProjectionMatrix();
+    this.setOrthoFrustum(this.orthoCamera.top);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     if (this.controls && typeof this.controls.handleResize === 'function') {
       this.controls.handleResize();
@@ -414,7 +568,19 @@ class Viewer {
     this.camera.position.copy(camPos);
     this.camera.lookAt(camTarget);
     this.setupControls();
+    if (this.params.projection === 'orthographic') {
+      this.params.projection = 'perspective'; // current state; switch below
+      this.setProjection('orthographic');
+    }
+    if (VIEWS[this.params.initialView]) {
+      this.setView(this.params.initialView);
+    }
     window.addEventListener('resize', () => this.onWindowResize());
+    window.addEventListener('keydown', (e) => this.onKeyDown(e));
+
+    // Blueprint dimensions
+    this.dimensions = new Dimensions(this);
+    this.dimensions.rebuild();
 
     // GUI setup
     const extent = utils.getBBoxMaxExtent(worldBox);
@@ -493,6 +659,26 @@ class Viewer {
         this.updateHelpers();
       });
 
+    // Views and dimensions
+    const viewFolder = this.gui.addFolder('View & Dimensions');
+    viewFolder.open();
+    viewFolder
+      .add(this.params, 'projection', { Perspective: 'perspective', Orthographic: 'orthographic' })
+      .name('projection [5]')
+      .onChange((v) => this.setProjection(v));
+    viewFolder.add(this.params.views, 'front').name('front [1]');
+    viewFolder.add(this.params.views, 'back').name('back [shift+1]');
+    viewFolder.add(this.params.views, 'right').name('right [3]');
+    viewFolder.add(this.params.views, 'left').name('left [shift+3]');
+    viewFolder.add(this.params.views, 'top').name('top [7]');
+    viewFolder.add(this.params.views, 'bottom').name('bottom [shift+7]');
+    viewFolder.add(this.params.views, 'iso').name('iso [0]');
+    viewFolder.add(this.params.dimensions, 'enabled').name('dimensions [D]');
+    viewFolder
+      .addColor(this.params.dimensions, 'color')
+      .name('dimension color')
+      .onChange(() => this.dimensions.invalidate());
+
     let folder = this.gui.addFolder('Grid Helper');
     folder.open();
     folder
@@ -515,7 +701,9 @@ class Viewer {
     // Measuring
     this.measure = new Measure(this);
     const measureFolder = this.gui.addFolder('Measure');
-    measureFolder.open();
+    if (!this.params.measure.enabled && !this.params.measure.showSize) {
+      measureFolder.close();
+    }
     measureFolder
       .add(this.params.measure, 'enabled')
       .name('measure (click 2 pts)')
@@ -534,3 +722,4 @@ class Viewer {
 }
 
 const viewer = new Viewer();
+window.__viewer = viewer; // for debugging from the webview devtools

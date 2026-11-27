@@ -77,3 +77,13 @@ body {
 #measureReadout b { color: #ffe066; }
 #measureReadout .dim { color: #aaaaaa; }
 #measureReadout .hint { color: #8ab4f8; margin-top: 2px; }
+
+#dimensionLayer {
+    display: none;
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 1;
+    pointer-events: none;
+    font: 11px Consolas, Monospace;
+}
