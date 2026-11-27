@@ -4,6 +4,15 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.13
+
+- Tilted pieces are measured in their own frame again, square to their faces: the thickness of a leaning lip or plate and the gap between them, as one chain run across the open space between them (the lowest-cost spot with short extension lines), and lengths along them. A tilted frame draws its chain or nothing (its overall alone says little); the X/Y/Z rows then leave out the corners it measured. A slant length the tilted rows already give is not repeated; slant lengths are placed after the rows.
+- Zoomed in: only features with some part on screen are measured, and rows sit where both chain ends are on screen (a tilted frame's box around the view is larger than the view). Labels off screen shed their row. A slant length whose far end is off screen is left out.
+- Positions merge by on-screen distance (6 px), at most 1.2% of the part as before, so close features (a 12.07 slot inside a 14 channel) come apart when zoomed in. Merged positions keep the edge of a face square to the axis, else the heavier, else the outer one, so mirror images merge alike.
+- Chamfers: an edge counts as a real position along an axis when a face square to that axis meets it. The other edge of a chamfer or bevel (its step) snaps to the real position beside it and counts less, so chamfers no longer add 1 mm steps or weaken the outline (on a part chamfered all round, the walls had been weighted as chamfers). Chamfers and bevels get no angle arc or slant length.
+- Flat faces square to an axis count as positions when seen edge-on even where no straight edge outlines them (the side of a curved rib).
+- An in-view end of the part's outline is always kept as a chain end when zoomed in.
+- Labels that fit their segment slide along it to clear an earlier label before a position is dropped; angle labels try further out.
 ## v0.2.6-scadkit.12
 
 - Zoom adds detail: the detail used is the slider plus a zoom boost (each doubling of the part on screen adds one step, up to the most detail), so zooming in on a small piece shows what detail 5 shows, and zooming out sheds detail. The slider and the zoom are separate scales; neither leaves any kind of detail out for good.

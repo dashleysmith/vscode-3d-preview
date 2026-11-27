@@ -4,8 +4,11 @@ import { AXES, extractFeatures, findFrames, findSlopes, otherAxes, transformGeom
 // Blueprint-style measurements drawn as an SVG overlay.
 //
 // Frames: the primary frame is the file's own X/Y/Z. Auxiliary frames are rotated to
-// match tilted planes found in the mesh (see findFrames), so slanted faces get their true
-// lengths. Angles: arcs drawn in 3D at the foot of major slanted faces (see drawAngles).
+// match tilted planes found in the mesh (see findFrames), so tilted pieces (a leaning plate,
+// a lip) are measured square to their faces: thicknesses and gaps, as a chain across the
+// open space between them where there is room. Their corners then drop out of the X/Y/Z
+// rows. Angles: arcs drawn in 3D at the foot of major slanted faces, with the face's true
+// length (see drawAngles); chamfers and bevels get neither.
 // How much is drawn follows the Measurement detail setting and the zoom (see DETAIL, pickStations).
 //
 // Views: each frame axis gives a view (whichever side faces the camera). A view is drawn
@@ -26,6 +29,7 @@ const AUX_HIDE_DEG = 20;
 // Feature positions closer than this share of the part size merge (chamfer edges,
 // slivers); the bounding-box ends win.
 const MIN_STEP = 0.012;
+const MERGE_PX = 6; // zoomed in: positions merge only when closer than this on screen
 // Edges of chamfers and bevels (beside a slanted flat face narrower than this share of the
 // part) count for less, down to BEVEL_MIN of a main edge, so the main sizes come first.
 const BEVEL_MAIN = 0.08;
@@ -49,11 +53,11 @@ const FROM_PART_PX = 12;
 // in different bands (separate chains).
 const BAND_GAP = 0.03;
 const ZOOM_FIT = 0.6; // share of the view a fitted part fills (no zoom boost)
-const VIEW_INSET = 0.12; // share of the view kept clear at its edges for the rows // extension lines and leaders may overlap the part this far
+const VIEW_INSET = 0.12; // share of the view kept clear at its edges for the rows
 
 // The "Measurement detail" setting (1 = least, 5 = most; 3 = default) sets these, given as
-// [detail 1, detail 3, detail 5] and interpolated in between. At detail 5 nothing is shed
-// for overlapping.
+// [detail 1, detail 3, detail 5] and interpolated in between. At detail 5 labels may sit on
+// the part; measurements that would obscure each other are left out at every detail.
 const DETAIL = {
   minWeight: [0.3, 0.12, 0.04], // X/Y/Z positions need this weight (edge length share)
   minWeightAux: [0.4, 0.2, 0.08], // slanted positions
@@ -312,7 +316,14 @@ export class Measurements {
     const arcs = F.arcs.filter((c) => c.axis === k && fraction(c.pts) >= 0.5);
 
     const [i, j] = otherAxes(k);
-    const tol = Math.max(0.005, F.ext * MIN_STEP);
+    // Edges of the primary frame lying only on faces of a tilted frame (the corners of a
+    // leaning plate): owner is that frame's index. When that frame draws rows, it measures
+    // them square to its faces, and the X/Y/Z rows leave them out (see draw).
+    const nv = new THREE.Vector3();
+    const owner = (l) =>
+      frame.primary
+        ? this.frames.findIndex((f) => !f.primary && l.normals.every((n) => f.axesLocal.some((d) => Math.abs(d.dot(nv.set(...n))) > 0.9998)))
+        : -1;
     const stations = {};
     for (const [A, B] of [
       [i, j],
@@ -323,48 +334,62 @@ export class Measurements {
       // whole part seen at an angle.
       const list = frame.primary
         ? [
-            { a: F.bbox.min.getComponent(A), b0: null, b1: null, w: 0 },
-            { a: F.bbox.max.getComponent(A), b0: null, b1: null, w: 0 },
+            { a: F.bbox.min.getComponent(A), b0: null, b1: null, w: 0, wall: true },
+            { a: F.bbox.max.getComponent(A), b0: null, b1: null, w: 0, wall: true },
           ]
         : [];
       // w: how much this position matters: the length of the edges there relative to the
-      // part (whether seen as a line or end-on, as profile corners in a side view), less
-      // for chamfer and bevel edges, and holes.
+      // part (whether seen as a line or end-on, as profile corners in a side view), and holes.
+      // wall: a face square to A meets the edge, so it marks a real position along A. The
+      // other edge of a chamfer or bevel (the step, beside a narrow slanted face) counts
+      // less and snaps to the real position next to it (see mergeStations).
       for (const l of lines) {
         if (l.axis !== A) {
           const len = Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1], l.b[2] - l.a[2]) / F.ext;
+          const narrow = l.bevel < BEVEL_MAIN * F.ext;
+          const f = l.walls[A] ? 1 : Math.min(1, Math.max(BEVEL_MIN, l.bevel / (BEVEL_MAIN * F.ext)));
           list.push({
             a: l.a[A],
             b0: Math.min(l.a[B], l.b[B]),
             b1: Math.max(l.a[B], l.b[B]),
-            w: (len + FEATURE_W) * Math.min(1, Math.max(BEVEL_MIN, l.bevel / (BEVEL_MAIN * F.ext))),
+            w: (len + FEATURE_W) * f,
+            owner: owner(l),
+            p: l.a,
             kind: 'edge',
+            wall: l.walls[A],
+            snap: !l.walls[A] && narrow ? l.bevel : 0,
           });
         }
       }
+      // Flat faces square to A, seen edge-on, where no straight edge marks them (a face
+      // with a curved outline, like the side of a curved rib): visible if some vertex is.
+      for (const pl of frame.primary ? F.planes : []) {
+        if (pl.axis !== A) continue;
+        const [b0, b1] = [pl.min[B], pl.max[B]];
+        const step = Math.max(1, Math.floor(pl.pts.length / 60));
+        if (!pl.pts.some((p, n) => n % step === 0 && visible(p))) continue;
+        // an edge of it already there: it spans the whole face
+        const edges = list.filter((s) => s.kind === 'edge' && s.wall && Math.abs(s.a - pl.at) < F.ext * 1e-3);
+        edges.forEach((s) => {
+          s.b0 = Math.min(s.b0, b0);
+          s.b1 = Math.max(s.b1, b1);
+        });
+        if (!edges.length) list.push({ a: pl.at, b0, b1, w: (b1 - b0) / F.ext + FEATURE_W, kind: 'edge', wall: true, snap: 0, owner: -1 });
+      }
       for (const c of circles) {
         if (c.axis === k) {
-          list.push({ a: c.center[A], b0: c.center[B] - c.r, b1: c.center[B] + c.r, w: 0.6, kind: 'hole' });
+          list.push({ a: c.center[A], b0: c.center[B] - c.r, b1: c.center[B] + c.r, w: 0.6, kind: 'hole', wall: true });
         } else if (c.axis === B) {
           // Edge-on, seen as a line across A: its two ends.
-          list.push({ a: c.center[A] - c.r, b0: c.center[B], b1: c.center[B], w: 0.2 });
-          list.push({ a: c.center[A] + c.r, b0: c.center[B], b1: c.center[B], w: 0.2 });
+          list.push({ a: c.center[A] - c.r, b0: c.center[B], b1: c.center[B], w: 0.2, wall: true });
+          list.push({ a: c.center[A] + c.r, b0: c.center[B], b1: c.center[B], w: 0.2, wall: true });
         } else if (c.axis === A) {
           // Edge-on, seen as a line along B: its plane (e.g. the top of a peg).
-          list.push({ a: c.center[A], b0: c.center[B] - c.r, b1: c.center[B] + c.r, w: 0.3 });
+          list.push({ a: c.center[A], b0: c.center[B] - c.r, b1: c.center[B] + c.r, w: 0.3, wall: true });
         }
       }
-      const merged = mergeStations(list, tol, frame.primary, F.ext * BAND_GAP);
-      // Mirror-image positions (about the middle of the part) count alike, so symmetric
-      // features are measured on both sides or neither.
-      if (frame.primary && merged.length > 2) {
-        const mid = F.bbox.min.getComponent(A) + F.bbox.max.getComponent(A);
-        for (const s of merged) {
-          const m = merged.find((t) => t.kind === s.kind && Math.abs(t.a - (mid - s.a)) <= tol);
-          if (m && m !== s) s.w = m.w = Math.max(s.w, m.w);
-        }
-      }
-      stations[A] = merged; // all candidates; which are drawn depends on the zoom (pickStations)
+      // All candidates, unmerged: how close positions may be depends on the zoom (pickStations).
+      stations[A] = list.sort((x, y) => x.a - y.a);
     }
 
     const data = {
@@ -419,6 +444,7 @@ export class Measurements {
       if (facing < cosHide) continue;
       if (facing < cosMax) continue; // a later call, after more face-on rows
       state.tried.add(c);
+      if (c.len < BEVEL_MAIN * F.ext) continue; // chamfers and bevels: the main faces only
       // Arc at the end of the face that is lower on screen (normally its foot), at the
       // end of the hinge line nearest the camera.
       const top = c.foot.clone().addScaledVector(c.f, c.len);
@@ -459,9 +485,13 @@ export class Measurements {
       const b = at(th / 2, R);
       const d = { x: b.x - A.x, y: b.y - A.y };
       const dl = Math.hypot(d.x, d.y) || 1;
-      const tp = { x: b.x + (d.x / dl) * 14, y: b.y + (d.y / dl) * 14 };
+      // label beyond the arc's middle, further out if that obscures a measurement placed before
+      const spot = [14, 30, 46].map((t) => ({ x: b.x + (d.x / dl) * t, y: b.y + (d.y / dl) * t })).find(
+        (q) => !boxesMeet({ x: q.x, y: q.y, hx: text.length * 3.5 + 3, hy: 9 })
+      );
+      if (!spot) continue;
+      const tp = spot;
       const textBox = { x: tp.x, y: tp.y, hx: text.length * 3.5 + 3, hy: 9 };
-      if (boxesMeet(textBox)) continue; // would obscure a measurement placed before it
       used.add(c.key);
       state.count++;
       out.push(
@@ -480,42 +510,51 @@ export class Measurements {
       const seg = Math.hypot(E.x - A.x, E.y - A.y);
       const lenText = fmt(c.len);
       const tw = lenText.length * CHAR_W + 6;
-      if (seg >= tw + 2 * ARROW + 8) {
-        const u = { x: (E.x - A.x) / seg, y: (E.y - A.y) / seg };
-        const nq = s(apex.clone().addScaledVector(c.n, F.ext * 0.1));
-        let perp = { x: -u.y, y: u.x };
-        if (perp.x * (nq.x - A.x) + perp.y * (nq.y - A.y) < 0) perp = { x: -perp.x, y: -perp.y };
-        // Clear of its own arc label if possible (further out if need be), else passing it
-        // (they belong together).
-        const own = { ...textBox, own: true };
-        placed.push(own);
-        const tries = [[1, true, GAP], [-1, true, GAP], [1, true, GAP + ROW], [-1, true, GAP + ROW], [1, false, GAP], [-1, false, GAP]];
-        for (const [sideSign, avoidOwn, gap] of tries) {
-          if (!avoidOwn && placed.includes(own)) placed.splice(placed.indexOf(own), 1);
-          const pd = { x: perp.x * sideSign, y: perp.y * sideSign };
-          const off = (p, k) => ({ x: p.x + pd.x * k, y: p.y + pd.y * k });
-          const a0 = off(A, gap);
-          const b0 = off(E, gap);
-          const midL = { x: (a0.x + b0.x) / 2, y: (a0.y + b0.y) / 2 };
-          const box = { x: midL.x, y: midL.y, hx: Math.abs(u.x) * tw / 2 + Math.abs(u.y) * 7 + 2, hy: Math.abs(u.y) * tw / 2 + Math.abs(u.x) * 7 + 2 };
-          if (overModel(midL, u, tw) || crossesModel(a0, b0)) continue;
-          if (boxesMeet(box) || lineHitsLabel(a0, b0) || crossesRows(a0, b0)) continue; // would obscure other measurements
-          out.push(
-            `<g opacity="${opacity.toFixed(3)}">` +
-              line(off(A, EXT_GAP), off(A, gap + EXT_OVER), color, 0.6) +
-              line(off(E, EXT_GAP), off(E, gap + EXT_OVER), color, 0.6) +
-              line(a0, b0, color, 1) +
-              arrow(b0, u, color) +
-              arrow(a0, { x: -u.x, y: -u.y }, color) +
-              label(midL, u, lenText, color, bg) +
-              `</g>`
-          );
-          placed.push(box);
-          placedLines.push([a0, b0]);
-          record.dims.push({ axis: 'slant', from: 0, to: round(c.len), value: lenText });
-          break;
-        }
-        if (placed.includes(own)) placed.splice(placed.indexOf(own), 1);
+      const inView = (p) => p.x >= 0 && p.y >= 0 && p.x <= window.innerWidth && p.y <= window.innerHeight;
+      // Placed after all the rows (see draw), unless a tilted frame's row along the face
+      // gives this length.
+      if (seg >= tw + 2 * ARROW + 8 && inView(E)) {
+        state.slants.push({
+          d: c.f,
+          value: lenText,
+          place: () => {
+            const u = { x: (E.x - A.x) / seg, y: (E.y - A.y) / seg };
+            const nq = s(apex.clone().addScaledVector(c.n, F.ext * 0.1));
+            let perp = { x: -u.y, y: u.x };
+            if (perp.x * (nq.x - A.x) + perp.y * (nq.y - A.y) < 0) perp = { x: -perp.x, y: -perp.y };
+            // Clear of its own arc label if possible (further out if need be), else passing it
+            // (they belong together).
+            const tries = [[1, true, GAP], [-1, true, GAP], [1, true, GAP + ROW], [-1, true, GAP + ROW], [1, false, GAP], [-1, false, GAP]];
+            const ownAt = placed.indexOf(textBox);
+            for (const [sideSign, avoidOwn, gap] of tries) {
+              if (!avoidOwn && placed.includes(textBox)) placed.splice(placed.indexOf(textBox), 1);
+              const pd = { x: perp.x * sideSign, y: perp.y * sideSign };
+              const off = (p, k) => ({ x: p.x + pd.x * k, y: p.y + pd.y * k });
+              const a0 = off(A, gap);
+              const b0 = off(E, gap);
+              const midL = { x: (a0.x + b0.x) / 2, y: (a0.y + b0.y) / 2 };
+              const box = { x: midL.x, y: midL.y, hx: Math.abs(u.x) * tw / 2 + Math.abs(u.y) * 7 + 2, hy: Math.abs(u.y) * tw / 2 + Math.abs(u.x) * 7 + 2 };
+              if (overModel(midL, u, tw) || crossesModel(a0, b0)) continue;
+              if (boxesMeet(box) || lineHitsLabel(a0, b0) || crossesRows(a0, b0)) continue; // would obscure other measurements
+              if (ownAt >= 0 && !placed.includes(textBox)) placed.push(textBox);
+              placed.push(box);
+              placedLines.push([a0, b0]);
+              record.dims.push({ axis: 'slant', from: 0, to: round(c.len), value: lenText });
+              return (
+                `<g opacity="${opacity.toFixed(3)}">` +
+                line(off(A, EXT_GAP), off(A, gap + EXT_OVER), color, 0.6) +
+                line(off(E, EXT_GAP), off(E, gap + EXT_OVER), color, 0.6) +
+                line(a0, b0, color, 1) +
+                arrow(b0, u, color) +
+                arrow(a0, { x: -u.x, y: -u.y }, color) +
+                label(midL, u, lenText, color, bg) +
+                `</g>`
+              );
+            }
+            if (ownAt >= 0 && !placed.includes(textBox)) placed.push(textBox);
+            return '';
+          },
+        });
       }
       placed.push(textBox);
     }
@@ -560,8 +599,21 @@ export class Measurements {
   // left out (the outermost features in view become the ends); the weight a position
   // needs scales with how much of the part is in view (zoomed in: finer detail; zoomed
   // out past the part: less). On-screen spacing is applied per band (see fitBand).
-  pickStations(raw, frame, A, B, win, pxPerUnit) {
+  pickStations(rawList, frame, A, B, win, pxPerUnit) {
     const F = frame.features;
+    // Positions closer than MERGE_PX on screen (at most MIN_STEP of the part) are one:
+    // zoomed in, close features come apart.
+    const tol = Math.max(F.ext * 1e-4, Math.min(F.ext * MIN_STEP, MERGE_PX / (pxPerUnit || 1)));
+    const mid = F.bbox.min.getComponent(A) + F.bbox.max.getComponent(A);
+    const raw = mergeStations(rawList.map((s) => ({ ...s })), tol, frame.primary, F.ext * BAND_GAP, mid / 2);
+    // Mirror-image positions (about the middle of the part) count alike, so symmetric
+    // features are measured on both sides or neither.
+    if (frame.primary && raw.length > 2) {
+      for (const s of raw) {
+        const m = raw.find((t) => t.kind === s.kind && Math.abs(t.a - (mid - s.a)) <= tol);
+        if (m && m !== s) s.w = m.w = Math.max(s.w, m.w);
+      }
+    }
     let list = raw;
     let ends = frame.primary; // bbox ends present and in view
     let span = F.ext;
@@ -575,11 +627,12 @@ export class Measurements {
     // Zoomed in on part of the model: weights count against what is in view.
     const scale = span / F.ext;
     const minW = this.knob(frame.primary ? 'minWeight' : 'minWeightAux') * scale;
-    let st = selectStations(list, ends, minW);
+    let st = selectStations(list, ends, minW, AUX_END_WEIGHT * scale);
     if (!ends && win && st.length >= 2) {
       // ends that are features, not the outline: give them ranges for extension lines
       st = st.map((s) => (s.b0 === null ? { ...s, b0: F.bbox.min.getComponent(B), b1: F.bbox.max.getComponent(B) } : s));
     }
+    st.tol = tol;
     return st;
   }
 
@@ -652,7 +705,8 @@ export class Measurements {
       this.hide();
       return;
     }
-    shown.sort((a, b) => Math.round((a.angle - b.angle) * 1000) || a.fi - b.fi);
+    // (tilted frames first on ties: where they draw, the X/Y/Z rows leave their corners out)
+    shown.sort((a, b) => Math.round((a.angle - b.angle) * 1000) || b.fi - a.fi);
 
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -678,10 +732,10 @@ export class Measurements {
     const claimed = [];
     const list = shown.map((v) => {
       const data = this.viewData(v.frame, v.k, v.s);
-      const axes = [data.i, data.j].filter((A) => {
-        // Slanted faces are measured with their angle (drawAngles); tilted frames keep only
-        // their Ø/R callouts.
-        if (!v.frame.primary) return false;
+      // (tilted frames: the axis with more positions first, so a chain of thicknesses and
+      // gaps comes before a single length)
+      const order = v.frame.primary ? [data.i, data.j] : [data.i, data.j].sort((x, y) => data.stations[y].length - data.stations[x].length);
+      const axes = order.filter((A) => {
         if (data.stations[A].length < 2) return false; // nothing to measure: claims nothing
         const d = v.frame.axesLocal[A];
         const limit = v.frame.primary ? 0.9998 : Math.cos((CLAIM_DEG * Math.PI) / 180);
@@ -782,14 +836,16 @@ export class Measurements {
     };
     // ---- angles: arcs at the foot of the major slanted faces, in 3D. Interleaved with the
     // rows below by how face-on they are, so measurements seen full on win the space.
-    const angleState = { used: new Set(), tried: new Set(), count: 0 };
+    const angleState = { used: new Set(), tried: new Set(), count: 0, slants: [] };
+    const auxDirs = []; // directions measured by tilted-frame rows so far
+    const auxDrawn = []; // positions measured by tilted-frame rows: { fi, A, at: [...] }
     const angleChecks = { overModel, crossesModel, boxesMeet, lineHitsLabel, crossesRows, placedLines };
     const drawAnglesUpTo = (deg) => dimsOut.push(this.drawAngles(projLocal, placed, record, color, bg, angleChecks, angleState, deg));
 
     // ---- pass 1: measurement rows ----
     for (const view of list) {
-      drawAnglesUpTo(view.angle);
       const { frame, data, axes } = view;
+      drawAnglesUpTo(view.angle);
       const F = frame.features;
       const { k, i, j } = data;
       const center = F.bbox.getCenter(new THREE.Vector3());
@@ -824,7 +880,28 @@ export class Measurements {
       for (const A of axes) {
         const B = A === i ? j : i;
         const pxPerA = lenOf[A] / F.ext;
-        const st = this.pickStations(data.stations[A], frame, A, B, win, pxPerA);
+        // corners of tilted plates at positions their own frame's rows measured are left out
+        const measured = (s) =>
+          auxDrawn.some((r) => {
+            if (r.fi !== s.owner) return false;
+            const v = new THREE.Vector3(...s.p).applyMatrix3(this.frames[r.fi].m).getComponent(r.A);
+            return r.at.some((x) => Math.abs(x - v) < this.frames[r.fi].features.ext * 1e-3);
+          });
+        const cands = data.stations[A].filter((s) => !(s.owner >= 0 && measured(s)));
+        let st = this.pickStations(cands, frame, A, B, win, pxPerA);
+        const inView = (p, m = 0) => p.x >= m && p.y >= m && p.x <= w - m && p.y <= h - m;
+        if (win) {
+          // Zoomed in: only features with some part on screen (the window is the box around
+          // the view in this frame, larger than the view when the frame is turned).
+          const tol = st.tol;
+          st = st.filter((s) => {
+            const lo = Math.max(s.b0 === null ? win.lo[B] : s.b0, win.lo[B]);
+            const hi = Math.min(s.b1 === null ? win.hi[B] : s.b1, win.hi[B]);
+            for (let n = 0; n <= 8; n++) if (inView(proj(pt(A, s.a, B, lo + ((hi - lo) * n) / 8)))) return true;
+            return false;
+          });
+          st.tol = tol;
+        }
         // Skip axes that are too foreshortened to read, or have nothing to measurement.
         if (st.length < 2 || lenOf[A] < 0.3 * maxLen || lenOf[B] < 0.15 * maxLen) {
           continue;
@@ -841,6 +918,21 @@ export class Measurements {
         if (win) {
           bMin = Math.max(bMin, win.lo[B]);
           bMax = Math.min(bMax, win.hi[B]);
+          // and on screen between the chain's ends, with room for the rows outside them
+          let vLo = Infinity;
+          let vHi = -Infinity;
+          for (let n = 0; n <= 60; n++) {
+            const b = win.lo[B] + ((win.hi[B] - win.lo[B]) * n) / 60;
+            if (inView(proj(pt(A, st[0].a, B, b)), 10) && inView(proj(pt(A, st[st.length - 1].a, B, b)), 10)) {
+              vLo = Math.min(vLo, b);
+              vHi = Math.max(vHi, b);
+            }
+          }
+          if (vLo <= vHi) {
+            const room = Math.min((GAP + 2 * ROW) / (lenOf[B] / F.ext), (vHi - vLo) / 2);
+            bMin = Math.min(Math.max(bMin, vLo + room), vHi - room);
+            bMax = Math.max(Math.min(bMax, vHi - room), vLo + room);
+          }
         }
         const aMid = (st[0].a + st[st.length - 1].a) / 2;
         const sMin = proj(pt(A, aMid, B, bMin));
@@ -868,8 +960,10 @@ export class Measurements {
         // Row placement on one side of the part. Offsets are laid out in model units along
         // B (outward), sized from the pixel scale at the edge, so that the drawing stays
         // consistent in perspective.
-        const layoutFor = (useMax, far = false) => {
-          const side = useMax ? bMax : bMin;
+        // at: a row across the features at B = at instead (a thickness or gap measured where
+        // it is open), stacked towards +B.
+        const layoutFor = (useMax, far = false, at = null) => {
+          const side = at !== null ? at : useMax ? bMax : bMin;
           const outward = useMax ? 1 : -1;
           const q0 = proj(pt(A, aMid, B, side));
           const q1 = proj(pt(A, aMid, B, side + outward * step));
@@ -877,9 +971,39 @@ export class Measurements {
           const o0 = unit({ x: q1.x - q0.x, y: q1.y - q0.y });
           const bAt = (b, px) => b + (outward * px) / pxPerUnit;
           // far: start beyond the X/Y/Z rows (slanted rows below or left of the part).
-          const gap = far ? GAP + 2 * ROW + 10 : GAP;
+          const gap = at !== null ? 0 : far ? GAP + 2 * ROW + 10 : GAP;
           const rowPoint = (a, row, extra = 0) => proj(pt(A, a, B, bAt(side, gap + row * ROW + extra)));
-          return { useMax, side, o0, bAt, gap, rowPoint };
+          return { useMax, side, o0, bAt, gap, rowPoint, across: at !== null };
+        };
+        // Tilted frames: the Bs across the features where a row crosses the least of the part
+        // (on screen between its ends) with short extension lines, best first.
+        const openRow = () => {
+          let lo = Math.min(...st.map((s) => (s.b0 === null ? Infinity : s.b0)));
+          let hi = Math.max(...st.map((s) => (s.b1 === null ? -Infinity : s.b1)));
+          if (win) {
+            lo = Math.max(lo, win.lo[B]);
+            hi = Math.min(hi, win.hi[B]);
+          }
+          if (!(lo < hi)) return [];
+          const found = [];
+          for (let n = 1; n < 24; n++) {
+            const b = lo + ((hi - lo) * n) / 24;
+            const p0 = proj(pt(A, st[0].a, B, b));
+            const p1 = proj(pt(A, st[st.length - 1].a, B, b));
+            if (!inView(p0, 10) || !inView(p1, 10)) continue;
+            let over = 0;
+            for (let m = 1; m < 30; m++) if (mask({ x: p0.x + ((p1.x - p0.x) * m) / 30, y: p0.y + ((p1.y - p0.y) * m) / 30 })) over++;
+            // and short extension lines: near where the features are
+            const extPx = st.reduce((sum, s) => sum + (s.b0 === null ? 0 : Math.max(0, s.b0 - b, b - s.b1)), 0) * (lenOf[B] / F.ext);
+            const score = over + extPx / 20;
+            if (over <= 12) found.push({ b, score });
+          }
+          // the best three, apart from each other
+          const picks = [];
+          for (const f of found.sort((x, y) => x.score - y.score)) {
+            if (picks.length < 3 && picks.every((q) => Math.abs(q - f.b) > (2 * (hi - lo)) / 24)) picks.push(f.b);
+          }
+          return picks;
         };
         const note = (p) => {
           if (!frame.primary) topLimit = Math.min(topLimit, p.y - 8);
@@ -890,7 +1014,7 @@ export class Measurements {
         // dropped: stations left out because their labels would obscure other measurements.
         // clash lists the interior stations next to a label that meets another label.
         const build = (chain, L, dropped = new Set()) => {
-          const { useMax, side, o0, bAt, rowPoint } = L;
+          const { useMax, side, o0, bAt, rowPoint, across } = L;
           const o = [];
           const dims = [];
           const marks = [];
@@ -901,7 +1025,7 @@ export class Measurements {
           let blocks = 0; // labels that obscure others with no position left to drop
           // Features in different parts of the part (separate bands across B) get
           // separate chains, nearest the part first; the overall size goes outside.
-          const same = F.ext * MIN_STEP;
+          const same = st.tol;
           // Each band is fitted to the on-screen spacing on its own; then the strongest
           // bands (by the weight left in them) are kept, in their order across the part.
           const all = (chain ? bandsOf(st.slice(1, -1), useMax, F.ext * BAND_GAP) : [])
@@ -926,12 +1050,20 @@ export class Measurements {
             const isEnd = idx === 0 || idx === st.length - 1;
             if (!isEnd && !rowOf.has(s)) return;
             const row = isEnd ? overallRow : rowOf.get(s);
-            const nearB = s.b0 === null ? side : useMax ? s.b1 : s.b0;
-            const from = proj(pt(A, s.a, B, bAt(nearB, EXT_GAP)));
-            const to = rowPoint(s.a, row, EXT_OVER);
+            let nearB = s.b0 === null ? side : useMax ? s.b1 : s.b0;
+            // zoomed in: a feature running out of view on the row side starts its extension line at the view edge
+            if (win) nearB = Math.min(Math.max(nearB, win.lo[B]), win.hi[B]);
+            const rowB = bAt(side, L.gap + row * ROW);
+            if (across && s.b0 !== null && rowB >= s.b0 && rowB <= s.b1) {
+              marks.push(rowPoint(s.a, row)); // the feature itself reaches the row
+              return;
+            }
+            if (across && s.b0 !== null) nearB = rowB < s.b0 ? s.b0 : s.b1; // from its nearer end
+            const from = proj(pt(A, s.a, B, across ? nearB : bAt(nearB, EXT_GAP)));
+            const to = rowPoint(s.a, row, across ? 0 : EXT_OVER);
             o.push(line(from, to, color, 0.6));
             // slanted rows: extension lines that run back across the part make it unreadable
-            if (!frame.primary && (crossesModel(from, to, true) || Math.hypot(to.x - from.x, to.y - from.y) > this.knob('extMax') * Math.min(w, h))) hits++;
+            if (!frame.primary && ((!across && crossesModel(from, to, true)) || Math.hypot(to.x - from.x, to.y - from.y) > this.knob('extMax') * Math.min(w, h))) hits++;
             marks.push(to);
           });
           const segment = (a0, a1, row, stagger, near = []) => {
@@ -949,6 +1081,11 @@ export class Measurements {
               o.push(line(add(p0, u, -2 * ARROW), add(p1, u, 2 * ARROW), color, 1));
             }
             let mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+            const clear = (m) => {
+              const bx = boxOf(m, along, tw);
+              const hit = (b) => Math.abs(bx.x - b.x) < bx.hx + b.hx && Math.abs(bx.y - b.y) < bx.hy + b.hy;
+              return !boxes.some(hit) && !boxesMeet(bx);
+            };
             if (len < tw + 2 * ARROW) {
               // Too short for its text: beside the line (alternating sides), else beyond
               // either end, wherever it obscures nothing.
@@ -959,15 +1096,19 @@ export class Measurements {
                 add(p1, u, beyond),
                 add(p0, u, -beyond),
               ];
-              const free = (m) => {
-                const bx = boxOf(m, along, tw);
-                const hit = (b) => Math.abs(bx.x - b.x) < bx.hx + b.hx && Math.abs(bx.y - b.y) < bx.hy + b.hy;
-                return !boxes.some(hit) && !boxesMeet(bx) && !overModel(m, along, tw);
-              };
-              mid = spots.find(free) || spots[0];
+              mid = spots.find((m) => clear(m) && !overModel(m, along, tw)) || spots[0];
+            } else if (!clear(mid)) {
+              // On another label: slide along its own line, between the arrows.
+              const room = (len - tw) / 2 - ARROW;
+              const slid = [0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1, -1].map((f) => add(mid, u, f * room)).find(clear);
+              if (slid) mid = slid;
             }
             o.push(label(mid, along, text, color, bg));
-            if (overModel(mid, along, tw) || crossesModel(p0, p1)) hits++;
+            // (zoomed in, X/Y/Z rows run along the view edge, over the part, and a tilted row
+            // across the features has its labels by the thin parts it measures: allowed; a
+            // row across the features runs over those parts in any case)
+            if (!(win && (frame.primary || across)) && (overModel(mid, along, tw) || (!across && crossesModel(p0, p1)))) hits++;
+            if (mid.x < tw / 2 || mid.y < 8 || mid.x > w - tw / 2 || mid.y > h - 8) blocks++; // label off screen
             const box = boxOf(mid, along, tw);
             // A label on another label (this axis or one drawn before) or a line through a
             // label: drop a neighbouring position, or the row if there is none.
@@ -1013,17 +1154,27 @@ export class Measurements {
         };
         // Try the full chain, then the overall size only; slanted rows also try the other
         // side of the part. Nothing fits: shed this axis.
+        const open = frame.primary ? [] : openRow();
         const layouts = frame.primary
           ? [layoutFor(useMax)]
-          : [layoutFor(useMax), layoutFor(useMax, true), layoutFor(!useMax), layoutFor(!useMax, true)];
+          : [
+              ...open.map((b) => layoutFor(true, false, b)),
+              layoutFor(useMax),
+              layoutFor(useMax, true),
+              layoutFor(!useMax),
+              layoutFor(!useMax, true),
+            ];
         let built = null;
         // Most detail keeps rows whose labels sit on the part; measurements that would
         // obscure each other are left out at every detail level.
         const keepAll = this.detail() >= 5;
-        for (const chain of chainOK && st.length > 2 ? [true, false] : [false]) {
+        // Tilted frames: the chain or nothing (their overall alone, e.g. from the front of a lip to
+        // the back of a support, says little); a single length (a slanted face) is fine.
+        const chains = st.length <= 2 ? [false] : !frame.primary ? (chainOK ? [true] : []) : chainOK ? [true, false] : [false];
+        for (const chain of chains) {
           for (const cand of layouts) {
             const b = buildClear(chain, cand);
-            if ((!b.hits || keepAll) && !b.blocks) {
+            if ((!b.hits || keepAll) && !b.blocks && (frame.primary || !chain || b.bands.length)) {
               built = b;
               break;
             }
@@ -1039,10 +1190,18 @@ export class Measurements {
         built.marks.forEach(note);
         placed.push(...built.boxes);
         if (frame.primary) placedLines.push(...built.segs);
+        else {
+          auxDrawn.push({ fi, A, at: built.dims.flatMap((x) => [x.from, x.to]) });
+          auxDirs.push({ d: frame.axesLocal[A], values: built.dims.map((x) => x.value) });
+        }
       }
       dimsOut.push(`<g opacity="${view.opacity.toFixed(3)}">${out.join('')}</g>`);
     }
     drawAnglesUpTo(90);
+    for (const sl of angleState.slants) {
+      if (auxDirs.some((r) => Math.abs(r.d.dot(sl.d)) > 0.9998 && r.values.includes(sl.value))) continue;
+      dimsOut.push(sl.place());
+    }
 
     // ---- pass 2: Ø/R callouts, stacked in rows above the part and any top-side dims.
     // Groups alternate between the top-right and top-left members; each leader runs at
@@ -1184,11 +1343,29 @@ function offset(p, axis, d) {
 // Close positions merge only when their extents across the axis meet (within bandGap):
 // features in different parts of the model stay apart, for separate chains. Positions in
 // the same plane always merge when of the same kind (edges with edges, holes with holes).
-function mergeStations(list, tol, bboxEnds, bandGap = Infinity) {
+// Merged stations keep the position of a wall edge (a face square to the axis), else of
+// the heaviest edge, else the one further from mid (so mirror images merge alike).
+// Chamfer steps (snap > 0: the edge beside a narrow slanted face with no face square to the
+// axis) first move to the nearest wall position within that face's width.
+function mergeStations(list, tol, bboxEnds, bandGap = Infinity, mid = 0) {
   const same = tol / 6; // the same position (same plane): always one station
+  const meets = (p, s) => p.b0 === null || s.b0 === null || (s.b0 <= p.b1 + bandGap && p.b0 <= s.b1 + bandGap);
+  for (const s of list) {
+    if (!s.snap) continue;
+    let to = null;
+    for (const t of list) {
+      if (t.wall && Math.abs(t.a - s.a) <= s.snap * 1.01 && meets(t, s) && (!to || Math.abs(t.a - s.a) < Math.abs(to.a - s.a))) to = t;
+    }
+    if (to) s.a = to.a;
+  }
   list.sort((x, y) => x.a - y.a);
   const out = [];
-  const meets = (p, s) => p.b0 === null || s.b0 === null || (s.b0 <= p.b1 + bandGap && p.b0 <= s.b1 + bandGap);
+  const better = (s, last) =>
+    s.wall !== last.top.wall
+      ? s.wall
+      : Math.abs(s.w - last.top.w) > 1e-6 * Math.max(s.w, last.top.w)
+        ? s.w > last.top.w
+        : Math.abs(s.a - mid) > Math.abs(last.a - mid);
   for (const s of list) {
     let last = null;
     for (let n = out.length - 1; n >= 0 && s.a - out[n].a <= tol; n--) {
@@ -1200,6 +1377,10 @@ function mergeStations(list, tol, bboxEnds, bandGap = Infinity) {
     if (last) {
       if (bboxEnds && s.b0 === null) {
         last.a = s.a; // the bounding-box end is the position to keep
+        last.pinned = true;
+      } else if (!last.pinned && better(s, last)) {
+        last.a = s.a;
+        last.top = s;
       }
       last.w += s.w;
       if (s.b0 !== null) {
@@ -1207,7 +1388,7 @@ function mergeStations(list, tol, bboxEnds, bandGap = Infinity) {
         last.b1 = last.b1 === null ? s.b1 : Math.max(last.b1, s.b1);
       }
     } else {
-      out.push({ ...s });
+      out.push({ ...s, top: s, pinned: bboxEnds && s.b0 === null });
     }
   }
   if (bboxEnds && out.length) {
@@ -1225,16 +1406,18 @@ function mergeStations(list, tol, bboxEnds, bandGap = Infinity) {
 // features (a short edge at the tip of a slanted support) so the overall length isn't cut.
 const AUX_END_WEIGHT = 0.05;
 
-function selectStations(st, primary, minW) {
+function selectStations(st, primary, minW, endW = AUX_END_WEIGHT) {
   if (st.length < 2) {
     return st;
   }
   let ends = [st[0], st[st.length - 1]];
   if (!primary) {
-    if (st.filter((s) => s.w >= minW).length < 2) {
+    // (a bounding-box end in view always counts: the part's outline)
+    const outline = (s) => s.b0 === null;
+    if (st.filter((s) => s.w >= minW || outline(s)).length < 2) {
       return [];
     }
-    const reach = st.filter((s) => s.w >= AUX_END_WEIGHT);
+    const reach = st.filter((s) => s.w >= endW || outline(s));
     ends = [reach[0], reach[reach.length - 1]];
   }
   const picked = st.filter((s) => s === ends[0] || s === ends[1] || (s.a > ends[0].a && s.a < ends[1].a && s.w >= minW));

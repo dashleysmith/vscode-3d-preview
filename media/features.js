@@ -5,7 +5,10 @@ import * as THREE from 'three';
 // Works on a welded, analysis-only copy of the triangle soup (STL carries no
 // connectivity), in the file's own coordinate system. Produces:
 //   lines   - sharp edges parallel to a coordinate axis; bevel is the width of the
-//             narrowest slanted flat face beside it (a chamfer or bevel strip), or Infinity
+//             narrowest slanted flat face beside it (a chamfer or bevel strip), or Infinity;
+//             walls[m]: a face square to axis m meets here (the edge marks a real position
+//             along m, not the step of a chamfer); normals: of the faces that meet here
+//   planes  - flat faces square to an axis: {axis, at, min, max, pts (outline vertices)}
 //   circles - closed loops of sharp edges that fit a circle in an axis plane (holes, bosses)
 //   arcs    - open chains of sharp edges that fit a circular arc (rounded corners)
 // "Sharp" means the two adjacent faces meet at more than SHARP_ANGLE_DEG, which is above
@@ -265,6 +268,32 @@ export function extractFeatures(geometry) {
     if (!faceVerts.has(r)) faceVerts.set(r, new Set());
     for (const id of triIds[n]) faceVerts.get(r).add(id);
   });
+  // Flat faces square to an axis (walls), with their bounds: seen edge-on they mark a
+  // position even when their outline is curved (a rib, a rounded plate).
+  const triArea = (n) => {
+    const [a, b, c] = triIds[n].map(P);
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    return Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2;
+  };
+  const wallMap = new Map();
+  normals.forEach((nn, n) => {
+    const m = [0, 1, 2].find((c) => Math.abs(nn[c]) > AXIS_DOT);
+    if (m === undefined) return;
+    const r = root(n);
+    let f = wallMap.get(r);
+    if (!f) wallMap.set(r, (f = { axis: m, at: P(triIds[n][0])[m], area: 0, ids: faceVerts.get(r) }));
+    f.area += triArea(n);
+  });
+  const planes = [];
+  for (const f of wallMap.values()) {
+    if (f.area < ext * ext * 1e-4) continue;
+    const pts = [...f.ids].map(P);
+    const min = [0, 1, 2].map((c) => Math.min(...pts.map((p) => p[c])));
+    const max = [0, 1, 2].map((c) => Math.max(...pts.map((p) => p[c])));
+    planes.push({ axis: f.axis, at: f.at, min, max, pts });
+  }
+
   // Width of a slanted face across an edge along axis k (Infinity for faces square to
   // the axes: a thin wall rim is a main feature, a chamfer strip is not).
   const widthCache = new Map();
@@ -318,7 +347,14 @@ export function extractFeatures(geometry) {
       if (Math.abs(d[k]) / len > AXIS_DOT) axis = k;
     }
     if (axis >= 0) {
-      lines.push({ axis, a: pa, b: pb, bevel: Math.min(...tris.map((n) => slantWidth(n, axis))) });
+      lines.push({
+        axis,
+        a: pa,
+        b: pb,
+        bevel: Math.min(...tris.map((n) => slantWidth(n, axis))),
+        walls: [0, 1, 2].map((m) => tris.some((n) => Math.abs(normals[n][m]) > AXIS_DOT)),
+        normals: tris.map((n) => normals[n]),
+      });
     } else {
       link(a, b);
       link(b, a);
@@ -400,7 +436,7 @@ export function extractFeatures(geometry) {
     }
   }
 
-  return { bbox, size, ext, lines, circles, arcs };
+  return { bbox, size, ext, lines, circles, arcs, planes };
 }
 
 // Least-squares circle (Kasa fit) through points that share one axis coordinate.
