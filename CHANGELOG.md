@@ -4,6 +4,9 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.18
+
+- Measurement detail 4 and 5 now differ from 3 when zoomed in: the zoom used to cap every setting at the same detail. Settings up to 3 are unchanged; 4 and 5 reach further (to 6 and 7) when zoomed in, with looser rules (lower weights, more rows, angles and callouts) and chamfers and bevels measured with their own positions, and angle marks when seen face-on, once wide enough on screen (40 px at 6, 20 px at 7).
 ## v0.2.6-scadkit.17
 
 - Projection is two buttons (Perspective, Orthographic) instead of a drop-down; the one in use is highlighted.

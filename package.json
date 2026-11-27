@@ -3,7 +3,7 @@
   "publisher": "scadkit",
   "displayName": "vscode-3d-preview (scadkit fork, with measurements)",
   "description": "VS Code 3D Preview",
-  "version": "0.2.6-scadkit.17",
+  "version": "0.2.6-scadkit.18",
   "icon": "logo.png",
   "homepage": "https://github.com/tatsy/vscode-3d-preview",
   "repository": {

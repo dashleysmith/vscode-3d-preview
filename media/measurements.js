@@ -8,8 +8,9 @@ import { AXES, extractFeatures, findFrames, findSlopes, otherAxes, transformGeom
 // a lip) are measured square to their faces: thicknesses and gaps, as a chain across the
 // open space between them where there is room. Their corners then drop out of the X/Y/Z
 // rows. Angles: arcs drawn in 3D at the foot of major slanted faces, with the face's true
-// length (see drawAngles); chamfers and bevels get neither.
-// How much is drawn follows the Measurement detail setting and the zoom (see DETAIL, pickStations).
+// length (see drawAngles); chamfers and bevels get neither up to detail 5.
+// How much is drawn follows the Measurement detail setting and the zoom (see DETAIL, pickStations);
+// above detail 5 (settings 4 and 5, zoomed in) chamfers and bevels come in too (BEVEL_PX).
 //
 // Views: each frame axis gives a view (whichever side faces the camera). A view is drawn
 // unless the camera sees it nearly edge-on, so around 45 degrees two or three show at
@@ -55,24 +56,31 @@ const BAND_GAP = 0.03;
 const ZOOM_FIT = 0.6; // share of the view a fitted part fills (no zoom boost)
 const VIEW_INSET = 0.12; // share of the view kept clear at its edges for the rows
 
-// The "Measurement detail" setting (1 = least, 5 = most; 3 = default) sets these, given as
-// [detail 1, detail 3, detail 5] and interpolated in between. At detail 5 labels may sit on
-// the part; measurements that would obscure each other are left out at every detail.
+// The detail in effect (the "Measurement detail" setting plus the zoom, see effectiveDetail)
+// sets these, given as [detail 1, 3, 5, 7] and interpolated in between. Settings up to 3
+// stop at 5 however far you zoom; 4 and 5 go on to 6 and 7 when zoomed in, where the rules
+// loosen further and chamfers and bevels come in (see BEVEL_PX). Measurements that would
+// obscure each other are left out at every detail.
 const DETAIL = {
-  minWeight: [0.3, 0.12, 0.04], // X/Y/Z positions need this weight (edge length share)
-  minWeightAux: [0.4, 0.2, 0.08], // slanted positions
-  chainDeg: [8, 20, 50], // chain measurements this close to face-on; beyond, overall sizes only
-  auxChainDeg: [5, 10, 20],
-  angleMinPx: [140, 70, 35], // slanted faces shorter than this on screen: no angle (zoom in for small ones)
-  maxAngles: [2, 5, 12], // angle marks at most
-  holeGroups: [1, 3, 8], // Ø callout groups at most
-  arcGroups: [0, 2, 6], // R callout groups at most
-  maxBands: [1, 2, 4], // chain rows per axis (feature groups across the part), strongest first
-  minSpacingPx: [24, 10, 5], // positions closer than this on screen give way to stronger ones
-  minRadius: [0.08, 0.03, 0.01], // radii under this share of the part: no callout
-  extMax: [0.15, 0.25, 0.6], // slanted rows with longer extension lines (share of the view) are shed
-  leaderMax: [0.2, 0.3, 0.6], // R callouts with a longer leader (share of the view) are shed
+  minWeight: [0.3, 0.12, 0.04, 0.015], // X/Y/Z positions need this weight (edge length share)
+  minWeightAux: [0.4, 0.2, 0.08, 0.03], // slanted positions
+  chainDeg: [8, 20, 50, 60], // chain measurements this close to face-on; beyond, overall sizes only
+  auxChainDeg: [5, 10, 20, 25],
+  angleMinPx: [140, 70, 35, 25], // slanted faces shorter than this on screen: no angle (zoom in for small ones)
+  maxAngles: [2, 5, 12, 20], // angle marks at most
+  holeGroups: [1, 3, 8, 12], // Ø callout groups at most
+  arcGroups: [0, 2, 6, 10], // R callout groups at most
+  maxBands: [1, 2, 4, 6], // chain rows per axis (feature groups across the part), strongest first
+  minSpacingPx: [24, 10, 5, 4], // positions closer than this on screen give way to stronger ones
+  minRadius: [0.08, 0.03, 0.01, 0.004], // radii under this share of the part: no callout
+  extMax: [0.15, 0.25, 0.6, 0.8], // slanted rows with longer extension lines (share of the view) are shed
+  leaderMax: [0.2, 0.3, 0.6, 0.8], // R callouts with a longer leader (share of the view) are shed
 };
+// Above detail 5, chamfers and bevels at least this wide on screen (px, halved at detail 7)
+// are measured as positions of their own, and get angle marks, instead of folding into the
+// main edge next to them.
+const BEVEL_PX = 40;
+const BEVEL_ANGLE_DEG = 30; // their angle marks only this close to face-on
 const SVGNS = 'http://www.w3.org/2000/svg';
 
 // World-space direction to the camera -> view name (world is Y-up after the up-axis rotation).
@@ -183,8 +191,17 @@ export class Measurements {
   // The detail in effect: the setting plus the zoom (one level per doubling of the part's
   // size on screen against a fitted view, less when zoomed out). The two add up, so any
   // setting reaches the most detail by zooming in, and neither rules a feature out.
+  // Settings 4 and 5 reach past 5 (to 6 and 7) when zoomed in.
   effectiveDetail() {
-    return Math.min(5, Math.max(1, this.detail() + (this.zoomBoost || 0)));
+    const d = this.detail();
+    return Math.min(Math.max(5, d + 2), Math.max(1, d + (this.zoomBoost || 0)));
+  }
+
+  // Chamfers and bevels at least this wide on screen (px) are measured on their own;
+  // Infinity up to detail 5.
+  bevelPx() {
+    const d = this.effectiveDetail();
+    return d > 5 ? BEVEL_PX / (d - 5) : Infinity;
   }
 
   // How many detail levels the zoom adds: log2 of the part's on-screen size against
@@ -215,9 +232,10 @@ export class Measurements {
 
   // A DETAIL value at the detail in effect.
   knob(name) {
-    const [a, b, c] = DETAIL[name];
+    const v = DETAIL[name];
     const d = this.effectiveDetail();
-    return d <= 3 ? a + ((b - a) * (d - 1)) / 2 : b + ((c - b) * (d - 3)) / 2;
+    const n = Math.min(v.length - 2, Math.floor((d - 1) / 2));
+    return v[n] + ((v[n + 1] - v[n]) * (d - 1 - 2 * n)) / 2;
   }
 
   // --- per-direction analysis -------------------------------------------------------
@@ -435,6 +453,7 @@ export class Measurements {
     const maxCount = Math.round(this.knob('maxAngles'));
     const cosHide = Math.cos((ANGLE_VIEW_DEG * Math.PI) / 180);
     const cosFull = Math.cos(((ANGLE_VIEW_DEG - 10) * Math.PI) / 180);
+    const cosBevel = Math.cos((BEVEL_ANGLE_DEG * Math.PI) / 180);
     const ray = new THREE.Raycaster();
     const visible = (pl) => {
       const w = model.localToWorld(pl.clone());
@@ -455,13 +474,16 @@ export class Measurements {
       if (facing < cosHide) continue;
       if (facing < cosMax) continue; // a later call, after more face-on rows
       state.tried.add(c);
-      if (c.len < BEVEL_MAIN * F.ext) continue; // chamfers and bevels: the main faces only
       // Arc at the end of the face that is lower on screen (normally its foot), at the
       // end of the hinge line nearest the camera.
       const top = c.foot.clone().addScaledVector(c.f, c.len);
       const sTop = s(top);
       const sFoot = s(c.foot);
-      if (Math.hypot(sTop.x - sFoot.x, sTop.y - sFoot.y) < minPx) continue; // too small at this zoom
+      const lenPx = Math.hypot(sTop.x - sFoot.x, sTop.y - sFoot.y);
+      if (lenPx < minPx) continue; // too small at this zoom
+      // chamfers and bevels: the main faces only, unless above detail 5 and wide enough on screen
+      // (and seen within BEVEL_ANGLE_DEG of face-on: small marks seen obliquely are noise)
+      if (c.len < BEVEL_MAIN * F.ext && (lenPx < this.bevelPx() || facing < cosBevel)) continue;
       const atTop = sTop.y > sFoot.y + 1;
       const sign = atTop ? -1 : 1;
       const [v0, v1] = c.ends[atTop ? 1 : 0];
@@ -616,7 +638,10 @@ export class Measurements {
     // zoomed in, close features come apart.
     const tol = Math.max(F.ext * 1e-4, Math.min(F.ext * MIN_STEP, MERGE_PX / (pxPerUnit || 1)));
     const mid = F.bbox.min.getComponent(A) + F.bbox.max.getComponent(A);
-    const raw = mergeStations(rawList.map((s) => ({ ...s })), tol, frame.primary, F.ext * BAND_GAP, mid / 2);
+    // Above detail 5, chamfer steps wide enough on screen stay where they are.
+    const bevelPx = this.bevelPx();
+    const copy = rawList.map((s) => (s.snap && s.snap * (pxPerUnit || 0) >= bevelPx ? { ...s, snap: 0 } : { ...s }));
+    const raw = mergeStations(copy, tol, frame.primary, F.ext * BAND_GAP, mid / 2);
     // Mirror-image positions (about the middle of the part) count alike, so symmetric
     // features are measured on both sides or neither.
     if (frame.primary && raw.length > 2) {
