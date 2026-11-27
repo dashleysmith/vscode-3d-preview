@@ -43,14 +43,6 @@ const VIEWS = {
   iso: { dir: ISO_DIR, up: [0, 1, 0] },
 };
 
-// Keyboard shortcuts (numpad-style, like Blender). Shift picks the opposite view.
-const VIEW_KEYS = {
-  1: ['front', 'back'],
-  3: ['right', 'left'],
-  7: ['top', 'bottom'],
-  0: ['iso', 'iso'],
-};
-
 class Viewer {
   controls;
   points;
@@ -80,9 +72,6 @@ class Viewer {
     this.dimensions = null;
     this.params.projection =
       this.params.projection === 'orthographic' ? 'orthographic' : 'perspective';
-    this.params.views = Object.fromEntries(
-      Object.keys(VIEWS).map((name) => [name, () => this.setView(name)])
-    );
 
     // Three JS instances
     this.renderer = new THREE.WebGLRenderer({
@@ -531,30 +520,6 @@ class Viewer {
     el.addEventListener('pointercancel', end, { capture: true });
   }
 
-  onKeyDown(e) {
-    const t = e.target;
-    if (e.ctrlKey || e.metaKey || e.altKey) {
-      return;
-    }
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) {
-      return;
-    }
-    const digit = /^(?:Digit|Numpad)(\d)$/.exec(e.code);
-    if (digit && VIEW_KEYS[digit[1]]) {
-      this.setView(VIEW_KEYS[digit[1]][e.shiftKey ? 1 : 0]);
-    } else if (digit && digit[1] === '5') {
-      this.setProjection(this.params.projection === 'orthographic' ? 'perspective' : 'orthographic');
-    } else if (e.code === 'KeyD') {
-      this.params.dimensions.enabled = !this.params.dimensions.enabled;
-    } else {
-      return;
-    }
-    if (this.gui) {
-      this.gui.controllersRecursive().forEach((c) => c.updateDisplay());
-    }
-    e.preventDefault();
-  }
-
   onWindowResize() {
     this.perspCamera.aspect = window.innerWidth / window.innerHeight;
     this.perspCamera.updateProjectionMatrix();
@@ -779,7 +744,6 @@ class Viewer {
       this.setView(this.params.initialView);
     }
     window.addEventListener('resize', () => this.onWindowResize());
-    window.addEventListener('keydown', (e) => this.onKeyDown(e));
     this.setupSnapDrag();
     // Alt is used for snap-dragging; keep it from activating the browser/VS Code menu.
     for (const type of ['keydown', 'keyup']) {
@@ -833,6 +797,11 @@ class Viewer {
       .addColor(this.params, 'wireframeColor')
       .name('Wireframe color')
       .onChange(() => this.updateRender());
+    this.gui.add(this.params.dimensions, 'enabled').name('Dimensions');
+    this.gui
+      .addColor(this.params.dimensions, 'color')
+      .name('Dimension color')
+      .onChange(() => this.dimensions.invalidate());
     this.gui
       .add(this.params, 'showMesh')
       .name('Mesh')
@@ -868,26 +837,39 @@ class Viewer {
         this.applyUpAxis();
         this.updateHelpers();
       });
-
-    // Views and dimensions
-    const viewFolder = this.gui.addFolder('View & Dimensions');
-    viewFolder.open();
-    viewFolder
+    this.gui
       .add(this.params, 'projection', { Perspective: 'perspective', Orthographic: 'orthographic' })
-      .name('projection [5]')
+      .name('Projection')
       .onChange((v) => this.setProjection(v));
-    viewFolder.add(this.params.views, 'front').name('front [1]');
-    viewFolder.add(this.params.views, 'back').name('back [shift+1]');
-    viewFolder.add(this.params.views, 'right').name('right [3]');
-    viewFolder.add(this.params.views, 'left').name('left [shift+3]');
-    viewFolder.add(this.params.views, 'top').name('top [7]');
-    viewFolder.add(this.params.views, 'bottom').name('bottom [shift+7]');
-    viewFolder.add(this.params.views, 'iso').name('iso [0]');
-    viewFolder.add(this.params.dimensions, 'enabled').name('dimensions [D]');
-    viewFolder
-      .addColor(this.params.dimensions, 'color')
-      .name('dimension color')
-      .onChange(() => this.dimensions.invalidate());
+
+    // Camera views: buttons laid out like an unfolded cube around the front face.
+    const viewFolder = this.gui.addFolder('Camera views');
+    viewFolder.open();
+    const grid = document.createElement('div');
+    grid.className = 'viewGrid';
+    const cells = [
+      ['', 'top', '', 'iso'],
+      ['left', 'front', 'right', 'back'],
+      ['', 'bottom', '', ''],
+    ];
+    for (const row of cells) {
+      for (const name of row) {
+        if (!name) {
+          grid.appendChild(document.createElement('span'));
+          continue;
+        }
+        const b = document.createElement('button');
+        b.textContent = name[0].toUpperCase() + name.slice(1);
+        b.title = name === 'iso' ? 'Isometric view' : `View from the ${name}`;
+        b.addEventListener('click', () => this.setView(name));
+        grid.appendChild(b);
+      }
+    }
+    viewFolder.$children.appendChild(grid);
+    const hint = document.createElement('div');
+    hint.className = 'viewHint';
+    hint.textContent = 'Alt + drag snaps to the nearest view';
+    viewFolder.$children.appendChild(hint);
 
     let folder = this.gui.addFolder('Grid Helper');
     folder.open();

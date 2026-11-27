@@ -4,6 +4,11 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.5
+
+- Remove the keyboard shortcuts (views, projection, dimensions).
+- Control panel: Dimensions and Dimension color follow Wireframe color, Projection follows Up axis, and a "Camera views" folder holds the view buttons in a cube-net grid (top / left front right back / bottom, plus iso).
+
 ## v0.2.6-scadkit.4
 
 - Remove the point-to-point measure tool (and the `measureUnit`, `measureSnap` and `showSize` settings); blueprint dimensions replace it.

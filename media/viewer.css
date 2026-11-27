@@ -49,3 +49,35 @@ body {
     pointer-events: none;
     font: 11px Consolas, Monospace;
 }
+
+/* Camera view buttons in the control panel (styled with lil-gui's variables). */
+.viewGrid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 3px;
+    padding: 4px var(--padding) 2px;
+}
+
+.viewGrid button {
+    height: var(--widget-height);
+    border: none;
+    border-radius: var(--widget-border-radius);
+    background: var(--widget-color);
+    color: var(--text-color);
+    font: inherit;
+    cursor: pointer;
+}
+
+.viewGrid button:hover {
+    background: var(--hover-color);
+}
+
+.viewGrid button:active {
+    background: var(--focus-color);
+}
+
+.viewHint {
+    padding: 2px var(--padding) 6px;
+    color: var(--text-color);
+    opacity: 0.6;
+}
