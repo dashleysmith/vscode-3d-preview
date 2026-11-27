@@ -3,7 +3,7 @@
   "publisher": "scadkit",
   "displayName": "vscode-3d-preview (scadkit fork, with dimensions)",
   "description": "VS Code 3D Preview",
-  "version": "0.2.6-scadkit.9",
+  "version": "0.2.6-scadkit.10",
   "icon": "logo.png",
   "homepage": "https://github.com/tatsy/vscode-3d-preview",
   "repository": {
@@ -168,6 +168,13 @@
           "type": "string",
           "default": "#4fc3f7",
           "description": "Color of dimension lines and text."
+        },
+        "3dpreview.dimensionDetail": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 5,
+          "description": "How many dimensions to show, 1 (fewest: overall sizes, the strongest features and angles) to 5 (all features, small angles and radii, chains also at oblique views, nothing dropped for overlapping). Also a slider in the control panel."
         },
         "3dpreview.projection": {
           "type": "string",

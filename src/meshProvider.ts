@@ -151,6 +151,7 @@ export class MeshViewProvider implements vscode.CustomReadonlyEditorProvider<Mes
       upAxis: config.get('upAxis', '+Y'),
       showDimensions: config.get('showDimensions', false),
       dimensionColor: config.get('dimensionColor', '#4fc3f7'),
+      dimensionDetail: config.get('dimensionDetail', 3),
       projection: config.get('projection', 'perspective'),
       initialView: config.get('initialView', 'auto'),
     };

@@ -68,6 +68,7 @@ class Viewer {
     this.params.dimensions = {
       enabled: this.params.showDimensions === true,
       color: this.params.dimensionColor || '#4fc3f7',
+      detail: Math.min(5, Math.max(1, Number(this.params.dimensionDetail) || 3)),
     };
     this.dimensions = null;
     this.params.projection =
@@ -140,11 +141,32 @@ class Viewer {
     if (!this.snapDragging) {
       this.controls.update();
     }
+    this.fadeGrid();
     this.renderer.render(this.scene, this.camera);
     if (this.dimensions) {
       this.dimensions.update();
     }
     this.stats.end();
+  }
+
+  // Orthographic views: the grid fades out as the camera turns edge-on to it (in a front
+  // or side view it would collapse into a band of lines across the model). Gone within
+  // 5 degrees of edge-on, full from 30 degrees. Perspective views keep it as is.
+  fadeGrid() {
+    const g = this.gridHelper;
+    if (!g) return;
+    let opacity = 1;
+    if (this.camera.isOrthographicCamera) {
+      const dir = this.camera.getWorldDirection(new THREE.Vector3());
+      const elev = (Math.asin(Math.min(1, Math.abs(dir.y))) * 180) / Math.PI;
+      opacity = Math.min(1, Math.max(0, (elev - 5) / 25));
+    }
+    const mats = Array.isArray(g.material) ? g.material : [g.material];
+    for (const m of mats) {
+      m.transparent = opacity < 1;
+      m.opacity = opacity;
+    }
+    g.visible = opacity > 0.01;
   }
 
   // Bounding box of the loaded data in the file's own coordinate system.
@@ -802,6 +824,10 @@ class Viewer {
       .addColor(this.params.dimensions, 'color')
       .name('Dimension color')
       .onChange(() => this.dimensions.invalidate());
+    this.gui
+      .add(this.params.dimensions, 'detail', 1, 5, 1)
+      .name('Dimension detail')
+      .onChange(() => this.dimensions.refresh());
     this.gui
       .add(this.params, 'showMesh')
       .name('Mesh')

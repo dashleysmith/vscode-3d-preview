@@ -4,6 +4,13 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.10
+
+- Angles in any view: each major slanted face gets an arc drawn in 3D at its foot, from the nearest axis-aligned plane up to the face (e.g. 25° for a back leaning off vertical), so angles also show in iso and other oblique views, and for compound tilts. Shown while the camera is within 80° of square-on to the arc, if the face is not hidden. Replaces the edge-on-only angle marks and the marks on slanted dimension rows.
+- Dimension detail (`3dpreview.dimensionDetail`, 1-5, default 3; "Dimension detail" slider in the control panel): how many positions, angles, Ø/R callouts and chain rows are drawn, how far round chains stay at oblique views, and how strictly overlapping dimensions are dropped. 5 drops nothing.
+- Features in different parts of the model no longer share one chain: positions are grouped into bands by where they sit across the axis (e.g. a row of holes and a row of slots), and each band gets its own chain row, nearest the part first (up to 2 rows at default detail). Close positions only merge within a band.
+- Symmetric features are treated alike: a position and its mirror image about the middle of the part share the larger weight, so both or neither are dimensioned.
+- Orthographic views: the grid fades out as the camera turns edge-on to it (gone within 5°, full from 30°), so it no longer draws a band of lines across the model in front and side views.
 ## v0.2.6-scadkit.9
 
 - Angle dimensions: large flat slanted faces seen edge-on in a front/side/top view get an angle mark at their foot, against the nearest axis (e.g. 30° for a ramp, 20° for a face leaning 20° off vertical). Faces shorter than 10% of the part (small chamfers) and faces hidden from the view are left out; parallel faces (both sides of a leaning plate) are marked once; at most 4 per view, shown within 25° of face-on.
