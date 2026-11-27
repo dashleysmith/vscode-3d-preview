@@ -682,7 +682,7 @@ export class Measurements {
     const material = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
     const mesh = new THREE.Mesh(viewer.mesh.geometry, material);
     mesh.matrixAutoUpdate = false;
-    viewer.mesh.updateWorldMatrix(true, false);
+    this.syncMesh();
     mesh.matrix.copy(viewer.mesh.matrixWorld);
     mesh.matrixWorld.copy(viewer.mesh.matrixWorld);
     const scene = new THREE.Scene();
@@ -710,12 +710,27 @@ export class Measurements {
 
   // --- per-frame drawing -------------------------------------------------------------
 
+  // The mesh's world matrix, also while it is hidden ("Mesh" off takes it out of the model,
+  // so the renderer stops updating it): the masks and ray tests below use it.
+  syncMesh() {
+    const mesh = this.viewer.mesh;
+    if (mesh.parent) {
+      mesh.updateWorldMatrix(true, false);
+    } else {
+      this.viewer.model.updateWorldMatrix(true, false);
+      mesh.updateMatrix();
+      mesh.matrixWorld.multiplyMatrices(this.viewer.model.matrixWorld, mesh.matrix);
+    }
+  }
+
+  // Measurements show whether or not the mesh is (points or wireframe only, or nothing).
   update() {
     const viewer = this.viewer;
-    if (!this.params.enabled || !viewer.mesh || !viewer.mesh.parent) {
+    if (!this.params.enabled || !viewer.mesh || !viewer.model) {
       this.hide();
       return;
     }
+    this.syncMesh();
     if (this.stale) this.analyse();
     if (!this.frames.length) {
       this.hide();
