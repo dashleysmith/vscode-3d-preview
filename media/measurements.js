@@ -1,16 +1,16 @@
 import * as THREE from 'three';
 import { AXES, extractFeatures, findFrames, findSlopes, otherAxes, transformGeometry } from './features.js';
 
-// Blueprint-style dimensions drawn as an SVG overlay.
+// Blueprint-style measurements drawn as an SVG overlay.
 //
 // Frames: the primary frame is the file's own X/Y/Z. Auxiliary frames are rotated to
 // match tilted planes found in the mesh (see findFrames), so slanted faces get their true
 // lengths. Angles: arcs drawn in 3D at the foot of major slanted faces (see drawAngles).
-// How much is drawn follows the Dimension detail setting (see DETAIL).
+// How much is drawn follows the Measurement detail setting and the zoom (see DETAIL, pickStations).
 //
 // Views: each frame axis gives a view (whichever side faces the camera). A view is drawn
 // unless the camera sees it nearly edge-on, so around 45 degrees two or three show at
-// once. Each direction is dimensioned once, by the most face-on view.
+// once. Each direction is measured once, by the most face-on view.
 // For each view direction, features hidden behind other geometry are dropped using a
 // depth render of the mesh along that axis (computed once per direction, cached).
 // Values are in file units.
@@ -28,10 +28,10 @@ const AUX_HIDE_DEG = 20;
 const MIN_STEP = 0.012;
 const DEPTH_RES = 1024; // depth-render resolution along the longer side
 const FEATURE_W = 0.05; // weight each edge adds to its position, besides its length
-const GAP = 18; // px from the part outline to the first dimension line
-const ROW = 26; // px between dimension rows
+const GAP = 18; // px from the part outline to the first measurement line
+const ROW = 26; // px between measurement rows
 const EXT_GAP = 3; // px gap between feature and extension line
-const EXT_OVER = 5; // px extension line overshoot past the dimension line
+const EXT_OVER = 5; // px extension line overshoot past the measurement line
 const ARROW = 7;
 const FONT = 11;
 const CHAR_W = 6.4;
@@ -39,25 +39,27 @@ const ANGLE_R = 34; // px radius of angle marks
 // Angle arcs show while the camera looks at their plane within this angle (90 = edge-on).
 const ANGLE_VIEW_DEG = 80; // (fading in from 10 degrees less)
 const CLAIM_DEG = 10; // slanted rows this close in direction to a drawn one are skipped
-const MASK_SCALE = 4; // px per cell of the model mask (keeps dimension text off the part)
+const MASK_SCALE = 4; // px per cell of the model mask (keeps measurement text off the part)
 const FROM_PART_PX = 12;
 // Positions whose extents across the axis are further apart than this share of the part are
 // in different bands (separate chains).
-const BAND_GAP = 0.03; // extension lines and leaders may overlap the part this far
+const BAND_GAP = 0.03;
+const VIEW_INSET = 0.12; // share of the view kept clear at its edges for the rows // extension lines and leaders may overlap the part this far
 
-// The "Dimension detail" setting (1 = least, 5 = most; 3 = default) sets these, given as
+// The "Measurement detail" setting (1 = least, 5 = most; 3 = default) sets these, given as
 // [detail 1, detail 3, detail 5] and interpolated in between. At detail 5 nothing is shed
 // for overlapping.
 const DETAIL = {
   minWeight: [0.3, 0.12, 0.04], // X/Y/Z positions need this weight (edge length share)
   minWeightAux: [0.4, 0.2, 0.08], // slanted positions
-  chainDeg: [8, 20, 50], // chain dimensions this close to face-on; beyond, overall sizes only
+  chainDeg: [8, 20, 50], // chain measurements this close to face-on; beyond, overall sizes only
   auxChainDeg: [5, 10, 20],
   angleMinLen: [0.2, 0.08, 0.02], // slanted faces shorter than this share of the part: no angle
   maxAngles: [2, 5, 12], // angle marks at most
   holeGroups: [1, 3, 8], // Ø callout groups at most
   arcGroups: [0, 2, 6], // R callout groups at most
   maxBands: [1, 2, 4], // separate chain rows per axis (feature groups across the part)
+  minSpacingPx: [24, 10, 5], // positions closer than this on screen give way to stronger ones
   minRadius: [0.08, 0.03, 0.01], // radii under this share of the part: no callout
   extMax: [0.15, 0.25, 0.6], // slanted rows with longer extension lines (share of the view) are shed
   leaderMax: [0.2, 0.3, 0.6], // R callouts with a longer leader (share of the view) are shed
@@ -78,17 +80,17 @@ export function fmt(v) {
   return String(Number(Math.abs(v).toFixed(2)));
 }
 
-export class Dimensions {
+export class Measurements {
   constructor(viewer) {
     this.viewer = viewer;
-    this.params = viewer.params.dimensions;
+    this.params = viewer.params.measurements;
     this.frames = [];
     this.lastKey = '';
     this.last = null; // what was drawn last frame (for tests / debugging)
     this.angleCands = [];
 
     this.svg = document.createElementNS(SVGNS, 'svg');
-    this.svg.id = 'dimensionLayer';
+    this.svg.id = 'measurementLayer';
     document.body.appendChild(this.svg);
   }
 
@@ -221,7 +223,7 @@ export class Dimensions {
     // Visible if no pixel in the 3x3 neighbourhood has a surface in front of the point.
     // Strict on purpose: an edge that only peeks out along the outline of a nearer face
     // (e.g. an inner wall seen through the top of the front wall) coincides with that
-    // face's own edge, which is dimensioned instead.
+    // face's own edge, which is measured instead.
     // slack: extra depth allowance (for faces seen edge-on, whose neighbours are nearer).
     return (p, slack = 0) => {
       v.set(p[0], p[1], p[2]).project(cam);
@@ -252,7 +254,7 @@ export class Dimensions {
     const lerp = (a, b, t) => [0, 1, 2].map((c) => a[c] + (b[c] - a[c]) * t);
     const fraction = (pts) => pts.filter(visible).length / pts.length;
 
-    // Auxiliary frames dimension the slanted faces themselves (their true lengths, holes in
+    // Auxiliary frames measurement the slanted faces themselves (their true lengths, holes in
     // them, the thickness between parallel ones): only edges lying in those faces count.
     const tolP = F.ext * 0.003;
     const onPlane = (p) => frame.planes.some((c) => Math.abs(p[2] - c) < tolP);
@@ -278,7 +280,7 @@ export class Dimensions {
       [i, j],
       [j, i],
     ]) {
-      // The primary frame dimensions the whole part (bounding box) plus features.
+      // The primary frame measurements the whole part (bounding box) plus features.
       // Auxiliary frames only span their features: their bounding box is just the
       // whole part seen at an angle.
       const list = frame.primary
@@ -315,14 +317,15 @@ export class Dimensions {
       }
       const merged = mergeStations(list, tol, frame.primary, F.ext * BAND_GAP);
       // Mirror-image positions (about the middle of the part) count alike, so symmetric
-      // features are dimensioned on both sides or neither.
+      // features are measured on both sides or neither.
       if (frame.primary && merged.length > 2) {
         const mid = F.bbox.min.getComponent(A) + F.bbox.max.getComponent(A);
         for (const s of merged) {
-          const m = merged.find((t) => Math.abs(t.a - (mid - s.a)) <= tol);
+          const m = merged.find((t) => t.kind === s.kind && Math.abs(t.a - (mid - s.a)) <= tol);
           if (m && m !== s) s.w = m.w = Math.max(s.w, m.w);
         }
-      }      stations[A] = selectStations(merged, frame.primary, this.knob(frame.primary ? 'minWeight' : 'minWeightAux'));
+      }
+      stations[A] = merged; // all candidates; which are drawn depends on the zoom (pickStations)
     }
 
     const data = {
@@ -392,6 +395,7 @@ export class Dimensions {
       count++;
 
       const A = s(apex);
+      if (A.x < 0 || A.y < 0 || A.x > window.innerWidth || A.y > window.innerHeight) continue;
       const g = f.clone().addScaledVector(r, -f.dot(r)).normalize();
       // radius from the less foreshortened of the arc plane's two directions
       const pxPer = (dir) => {
@@ -426,8 +430,71 @@ export class Dimensions {
     return out.join('');
   }
 
+  // The region of the drawing plane (frame coordinate k = kc) inside the view, inset so rows
+  // fit: {lo, hi} per frame axis, or null when the whole part is in view.
+  viewWindow(frame, k, kc) {
+    const viewer = this.viewer;
+    const cam = viewer.camera;
+    const F = frame.features;
+    const inv = viewer.model.matrixWorld.clone().invert();
+    const ray = new THREE.Raycaster();
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (const [x, y] of [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ]) {
+      ray.setFromCamera(new THREE.Vector2(x * (1 - VIEW_INSET), y * (1 - VIEW_INSET)), cam);
+      const o = ray.ray.origin.clone().applyMatrix4(inv).applyMatrix3(frame.m);
+      const d = ray.ray.direction.clone().transformDirection(inv).applyMatrix3(frame.m);
+      if (Math.abs(d.getComponent(k)) < 1e-6) return null;
+      const t = (kc - o.getComponent(k)) / d.getComponent(k);
+      const p = o.addScaledVector(d, t);
+      for (let c = 0; c < 3; c++) {
+        lo[c] = Math.min(lo[c], p.getComponent(c));
+        hi[c] = Math.max(hi[c], p.getComponent(c));
+      }
+    }
+    const tol = F.ext * 1e-3;
+    const inside = [0, 1, 2].every(
+      (c) => c === k || (F.bbox.min.getComponent(c) >= lo[c] - tol && F.bbox.max.getComponent(c) <= hi[c] + tol)
+    );
+    return inside ? null : { lo, hi };
+  }
+
+  // The positions to measure along axis A for the current zoom. Off-screen features are
+  // left out (the outermost features in view become the ends); the weight a position
+  // needs scales with how much of the part is in view (zoomed in: finer detail; zoomed
+  // out past the part: less). On-screen spacing is applied per band (see fitBand).
+  pickStations(raw, frame, A, B, win, pxPerUnit) {
+    const F = frame.features;
+    let list = raw;
+    let ends = frame.primary; // bbox ends present and in view
+    let span = F.ext;
+    if (win) {
+      const bLo = (s) => (s.b0 === null ? F.bbox.min.getComponent(B) : s.b0);
+      const bHi = (s) => (s.b1 === null ? F.bbox.max.getComponent(B) : s.b1);
+      list = raw.filter((s) => s.a >= win.lo[A] && s.a <= win.hi[A] && bHi(s) >= win.lo[B] && bLo(s) <= win.hi[B]);
+      ends = frame.primary && list.length >= 2 && list[0] === raw[0] && list[list.length - 1] === raw[raw.length - 1];
+      span = Math.min(win.hi[A] - win.lo[A], F.ext);
+    }
+    // Zoomed out (the part small on screen): positions need more weight.
+    const viewPx = Math.min(window.innerWidth, window.innerHeight);
+    const partPx = F.ext * pxPerUnit;
+    const scale = (span / F.ext) * Math.max(1, (0.6 * viewPx) / Math.max(partPx, 1));
+    const minW = this.knob(frame.primary ? 'minWeight' : 'minWeightAux') * scale;
+    let st = selectStations(list, ends, minW);
+    if (!ends && win && st.length >= 2) {
+      // ends that are features, not the outline: give them ranges for extension lines
+      st = st.map((s) => (s.b0 === null ? { ...s, b0: F.bbox.min.getComponent(B), b1: F.bbox.max.getComponent(B) } : s));
+    }
+    return st;
+  }
+
   // Screen mask of the model from the current camera (quarter resolution), to keep
-  // dimension text off the part. Returns (screen point) -> true when over the model.
+  // measurement text off the part. Returns (screen point) -> true when over the model.
   modelMask(w, h) {
     const viewer = this.viewer;
     const r = viewer.renderer;
@@ -514,14 +581,14 @@ export class Dimensions {
     }
     this.lastKey = key;
 
-    // Each direction is dimensioned once, by the most face-on view that contains it.
-    // Slanted directions within CLAIM_DEG of one already dimensioned are skipped too:
+    // Each direction is measured once, by the most face-on view that contains it.
+    // Slanted directions within CLAIM_DEG of one already measured are skipped too:
     // two nearly parallel rows only overlap.
     const claimed = [];
     const list = shown.map((v) => {
       const data = this.viewData(v.frame, v.k, v.s);
       const axes = [data.i, data.j].filter((A) => {
-        if (data.stations[A].length < 2) return false; // nothing to draw: claims nothing
+        if (data.stations[A].length < 2) return false; // nothing to measure: claims nothing
         const d = v.frame.axesLocal[A];
         const limit = v.frame.primary ? 0.9998 : Math.cos((CLAIM_DEG * Math.PI) / 180);
         if (claimed.some((c) => Math.abs(c.dot(d)) > limit)) return false;
@@ -574,7 +641,7 @@ export class Dimensions {
       }
     }
 
-    // Keep dimension text off the part: a label that would sit on the model sheds its row.
+    // Keep measurement text off the part: a label that would sit on the model sheds its row.
     const mask = this.modelMask(w, h);
     const overModel = (mid, along, tw) =>
       [-0.5, 0, 0.5].some((t) => mask(add(mid, along, t * tw))) || mask(add(mid, { x: -along.y, y: along.x }, 4));
@@ -598,7 +665,7 @@ export class Dimensions {
     // Label boxes placed so far (screen, axis-aligned around the rotated text); slanted
     // rows that would write over them or run through them are shed.
     const placed = [];
-    const placedLines = []; // X/Y/Z dimension lines: slanted rows may not cross them
+    const placedLines = []; // X/Y/Z measurement lines: slanted rows may not cross them
     const segsCross = (a, b, c, d) => {
       const cr = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
       return cr(a, b, c) * cr(a, b, d) < 0 && cr(c, d, a) * cr(c, d, b) < 0;
@@ -622,7 +689,7 @@ export class Dimensions {
     // ---- angles: arcs at the foot of the major slanted faces, in 3D ----
     dimsOut.push(this.drawAngles(projLocal, placed, record, color, bg));
 
-    // ---- pass 1: dimension rows ----
+    // ---- pass 1: measurement rows ----
     for (const view of list) {
       const { frame, data, axes } = view;
       const F = frame.features;
@@ -634,8 +701,10 @@ export class Dimensions {
       const fi = view.fi;
       record.views.push(frame.primary ? this.viewName(k, view.s) : `F${fi}${'xyz'[k]}`);
 
-      // Dimensions lie in the bounding-box face nearest the camera.
+      // Measurements lie in the bounding-box face nearest the camera.
       const kc = view.s > 0 ? F.bbox.max.getComponent(k) : F.bbox.min.getComponent(k);
+      // The part of the drawing plane in view (null if the whole part is in view).
+      const win = this.viewWindow(frame, k, kc);
       const pt = (A, a, B, b) => {
         const p = [0, 0, 0];
         p[k] = kc;
@@ -656,8 +725,9 @@ export class Dimensions {
 
       for (const A of axes) {
         const B = A === i ? j : i;
-        const st = data.stations[A];
-        // Skip axes that are too foreshortened to read, or have nothing to dimension.
+        const pxPerA = lenOf[A] / F.ext;
+        const st = this.pickStations(data.stations[A], frame, A, B, win, pxPerA);
+        // Skip axes that are too foreshortened to read, or have nothing to measurement.
         if (st.length < 2 || lenOf[A] < 0.3 * maxLen || lenOf[B] < 0.15 * maxLen) {
           continue;
         }
@@ -669,16 +739,21 @@ export class Dimensions {
           bMin = Math.min(...st.map((s) => s.b0));
           bMax = Math.max(...st.map((s) => s.b1));
         }
+        // Zoomed in: rows go along the edge of the view, not the off-screen outline.
+        if (win) {
+          bMin = Math.max(bMin, win.lo[B]);
+          bMax = Math.min(bMax, win.hi[B]);
+        }
         const aMid = (st[0].a + st[st.length - 1].a) / 2;
         const sMin = proj(pt(A, aMid, B, bMin));
         const sMax = proj(pt(A, aMid, B, bMax));
-        // Primary: horizontal dimensions below the part, vertical ones to its left.
+        // Primary: horizontal measurements below the part, vertical ones to its left.
         // Auxiliary (slanted) ones go above / to the right, clear of those.
         let useMax;
         if (frame.primary) {
           useMax = A === H ? sMax.y > sMin.y : sMax.x < sMin.x;
         } else {
-          // Slanted dimensions go on whichever side keeps the extension lines short;
+          // Slanted measurements go on whichever side keeps the extension lines short;
           // on a tie, above / to the right (clear of the X/Y/Z rows).
           const cost = (b) => st.reduce((sum, s) => sum + Math.min(Math.abs(b - s.b0), Math.abs(b - s.b1)), 0);
           const cMin = cost(bMin);
@@ -712,7 +787,7 @@ export class Dimensions {
           if (!frame.primary) topLimit = Math.min(topLimit, p.y - 8);
         };
 
-        // The rows for this axis; chain = false gives the overall dimension only.
+        // The rows for this axis; chain = false gives the overall measurement only.
         // hits counts labels that would sit on the part.
         const build = (chain, L) => {
           const { useMax, side, o0, bAt, rowPoint } = L;
@@ -734,6 +809,8 @@ export class Dimensions {
                   (n === 0 || s.a - band[n - 1].a > same)
               )
             )
+            .filter((band) => band.length)
+            .map((band) => fitBand(band, st[0].a, st[st.length - 1].a, this.knob('minSpacingPx') / pxPerA))
             .filter((band) => band.length);
           const overallRow = bands.length;
           const rowOf = new Map();
@@ -825,6 +902,7 @@ export class Dimensions {
     // Groups alternate between the top-right and top-left members; each leader runs at
     // 45 degrees from that member up to its row.
     const corners = [unit({ x: 1, y: -1 }), unit({ x: -1, y: -1 })];
+    const onScreen = (p) => p.x >= 0 && p.y >= 0 && p.x <= w && p.y <= h;
     const rowsUsed = [0, 0];
     let groupNo = 0;
     const drawn = new Set(); // the same hole seen in two frames is labelled once
@@ -844,7 +922,7 @@ export class Dimensions {
         const p2 = { x: p1.x + (right ? 10 : -10), y: p1.y };
         const tooLong = Math.hypot(p1.x - anchor.x, p1.y - anchor.y) > this.knob('leaderMax') * Math.min(w, h);
         const offScreen = right ? p2.x + text.length * CHAR_W + 6 > w : p2.x - text.length * CHAR_W - 6 < 0;
-        if (canShed && this.detail() < 5 && (tooLong || offScreen || crossesModel(anchor, p1, true) || mask(p2))) {
+        if (offScreen || (canShed && this.detail() < 5 && (tooLong || crossesModel(anchor, p1, true) || mask(p2)))) {
           record.shed.push(text);
           return false;
         }
@@ -866,7 +944,7 @@ export class Dimensions {
       };
       const best = (members, score) => members.reduce((m, c) => (score(c) > score(m) ? c : m));
       for (const g of data.circles) {
-        const members = g.members.filter((c) => !drawn.has(localId(c)));
+        const members = g.members.filter((c) => !drawn.has(localId(c)) && onScreen(proj(c.center)));
         if (!members.length) continue;
         members.forEach((c) => drawn.add(localId(c)));
         for (const c of members) {
@@ -885,7 +963,7 @@ export class Dimensions {
         leader(add(rep._s, dir, rep._rs), sideNo, `${n > 1 ? n + '× ' : ''}Ø${fmt(2 * g.r)}`, false); // holes: always labelled
       }
       for (const g of data.arcs) {
-        const members = g.members.filter((c) => !drawn.has(localId(c)));
+        const members = g.members.filter((c) => !drawn.has(localId(c)) && onScreen(proj(c.mid)));
         if (!members.length) continue;
         members.forEach((c) => drawn.add(localId(c)));
         const sideNo = groupNo++ % 2;
@@ -981,10 +1059,10 @@ function mergeStations(list, tol, bboxEnds, bandGap = Infinity) {
   return out;
 }
 
-// Keep the positions worth dimensioning (stations are sorted and merged): every position
+// Keep the positions worth measuring (stations are sorted and merged): every position
 // whose weight (visible edge length there, plus FEATURE_W per feature, so edges lining up
 // in one plane add up; holes) reaches minW (see DETAIL). There is no cap on how many: a row of
-// slots or ribs is dimensioned in full. Primary frames always keep the bounding-box ends.
+// slots or ribs is measured in full. Primary frames always keep the bounding-box ends.
 // Auxiliary frames need two qualifying positions; their ends may reach out to weaker
 // features (a short edge at the tip of a slanted support) so the overall length isn't cut.
 const AUX_END_WEIGHT = 0.05;
@@ -1112,8 +1190,8 @@ function angleCandidates(slopes) {
   }
   return out;
 }
-// Group stations into bands by their extent across the dimension axis (b0..b1):
-// overlapping or close extents share a band. Bands are ordered nearest the dimension side
+// Group stations into bands by their extent across the measurement axis (b0..b1):
+// overlapping or close extents share a band. Bands are ordered nearest the measurement side
 // first; past maxBands, the farthest bands merge into the last one (nothing is dropped).
 // Each band is sorted along the axis.
 function bandsOf(stations, useMax, gap, maxBands) {
@@ -1132,4 +1210,32 @@ function bandsOf(stations, useMax, gap, maxBands) {
   const out = bands.slice(0, Math.max(1, maxBands)).map((b) => b.members);
   for (const b of bands.slice(Math.max(1, maxBands))) out[out.length - 1].push(...b.members);
   return out.filter((b) => b.length).map((b) => b.sort((x, y) => x.a - y.a));
+}
+// A band's chain must keep its positions at least gap apart (on screen) from each other
+// and from the chain ends. While two are too close, the weaker of the closest pair goes;
+// on a tie, every position of that weight goes (a regular pattern stays whole or goes
+// as a whole).
+function fitBand(band, a0, a1, gap) {
+  let b = band.slice();
+  for (;;) {
+    const seq = [{ a: a0, end: true }, ...b, { a: a1, end: true }];
+    let worst = null;
+    for (let n = 1; n < seq.length; n++) {
+      const d = seq[n].a - seq[n - 1].a;
+      if (d < gap && (!worst || d < worst.d)) worst = { d, p: seq[n - 1], q: seq[n] };
+    }
+    if (!worst) return b;
+    const { p, q } = worst;
+    let drop;
+    if (p.end) drop = q;
+    else if (q.end) drop = p;
+    else if (Math.abs(p.w - q.w) > 0.05 * Math.max(p.w, q.w)) drop = p.w < q.w ? p : q;
+    else {
+      const w = p.w;
+      b = b.filter((s) => Math.abs(s.w - w) > 0.05 * w);
+      continue;
+    }
+    if (drop.end) return b; // cannot happen: two ends
+    b = b.filter((s) => s !== drop);
+  }
 }

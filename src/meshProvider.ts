@@ -149,9 +149,9 @@ export class MeshViewProvider implements vscode.CustomReadonlyEditorProvider<Mes
       lightIntensity: config.get('lightIntensity', 1.0),
       cameraControls: config.get('cameraControls', 'trackball'),
       upAxis: config.get('upAxis', '+Y'),
-      showDimensions: config.get('showDimensions', false),
-      dimensionColor: config.get('dimensionColor', '#4fc3f7'),
-      dimensionDetail: config.get('dimensionDetail', 3),
+      showMeasurements: config.get('showMeasurements', false),
+      measurementColor: config.get('measurementColor', '#4fc3f7'),
+      measurementDetail: config.get('measurementDetail', 3),
       projection: config.get('projection', 'perspective'),
       initialView: config.get('initialView', 'auto'),
     };

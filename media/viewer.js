@@ -8,7 +8,7 @@ import { WireframeGeometry2 } from './three/lines/WireframeGeometry2.js';
 import Stats from './three/libs/stats.module.js';
 import * as BufferGeometryUtils from './three/utils/BufferGeometryUtils.js';
 import * as utils from './utils.js';
-import { Dimensions } from './dimensions.js';
+import { Measurements } from './measurements.js';
 
 // Largest on-screen point size (in pixels) when size attenuation is disabled.
 // The point size slider is mapped onto [0, MAX_POINT_PIXEL_SIZE] in that mode.
@@ -65,12 +65,12 @@ class Viewer {
       size: 2000,
       unit: 1,
     };
-    this.params.dimensions = {
-      enabled: this.params.showDimensions === true,
-      color: this.params.dimensionColor || '#4fc3f7',
-      detail: Math.min(5, Math.max(1, Number(this.params.dimensionDetail) || 3)),
+    this.params.measurements = {
+      enabled: this.params.showMeasurements === true,
+      color: this.params.measurementColor || '#4fc3f7',
+      detail: Math.min(5, Math.max(1, Number(this.params.measurementDetail) || 3)),
     };
-    this.dimensions = null;
+    this.measurements = null;
     this.params.projection =
       this.params.projection === 'orthographic' ? 'orthographic' : 'perspective';
 
@@ -143,8 +143,8 @@ class Viewer {
     }
     this.fadeGrid();
     this.renderer.render(this.scene, this.camera);
-    if (this.dimensions) {
-      this.dimensions.update();
+    if (this.measurements) {
+      this.measurements.update();
     }
     this.stats.end();
   }
@@ -373,7 +373,7 @@ class Viewer {
     if (cam.isOrthographicCamera) {
       dist = radius * 4;
       cam.zoom = 1;
-      // Leave room around the part for dimension lines.
+      // Leave room around the part for measurement lines.
       this.setOrthoFrustum(radius * 1.3);
     } else {
       dist = (radius * 1.3) / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2));
@@ -656,8 +656,8 @@ class Viewer {
             this.axesHelper = null; // rebuilt at the new size
           }
           this.updateHelpers();
-          if (this.dimensions) {
-            this.dimensions.rebuild();
+          if (this.measurements) {
+            this.measurements.rebuild();
           }
         } catch (e) {
           console.error(e);
@@ -774,9 +774,9 @@ class Viewer {
       });
     }
 
-    // Blueprint dimensions
-    this.dimensions = new Dimensions(this);
-    this.dimensions.rebuild();
+    // Blueprint-style measurements
+    this.measurements = new Measurements(this);
+    this.measurements.rebuild();
 
     // GUI setup
     const extent = utils.getBBoxMaxExtent(worldBox);
@@ -819,15 +819,15 @@ class Viewer {
       .addColor(this.params, 'wireframeColor')
       .name('Wireframe color')
       .onChange(() => this.updateRender());
-    this.gui.add(this.params.dimensions, 'enabled').name('Dimensions');
+    this.gui.add(this.params.measurements, 'enabled').name('Measurements');
     this.gui
-      .addColor(this.params.dimensions, 'color')
-      .name('Dimension color')
-      .onChange(() => this.dimensions.invalidate());
+      .add(this.params.measurements, 'detail', 1, 5, 1)
+      .name('Measurement detail')
+      .onChange(() => this.measurements.refresh());
     this.gui
-      .add(this.params.dimensions, 'detail', 1, 5, 1)
-      .name('Dimension detail')
-      .onChange(() => this.dimensions.refresh());
+      .addColor(this.params.measurements, 'color')
+      .name('Measurement color')
+      .onChange(() => this.measurements.invalidate());
     this.gui
       .add(this.params, 'showMesh')
       .name('Mesh')

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-// Feature extraction for blueprint-style dimensions.
+// Feature extraction for blueprint-style measurements.
 //
 // Works on a welded, analysis-only copy of the triangle soup (STL carries no
 // connectivity), in the file's own coordinate system. Produces:

@@ -4,6 +4,12 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.11
+
+- Renamed "dimensions" to "measurements" throughout. Settings: `3dpreview.showDimensions` → `3dpreview.showMeasurements`, `3dpreview.dimensionColor` → `3dpreview.measurementColor`, `3dpreview.dimensionDetail` → `3dpreview.measurementDetail` (the old names are no longer read). Control panel: Measurements, Measurement detail (now above the colour), Measurement color.
+- Detail follows the zoom. Only features inside the view are measured: when zoomed in on part of the model, each axis measures the features in view (the outermost ones become the ends) instead of the off-screen outline, and the rows run along the edge of the view. The weight a position needs scales with how much of the part is in view, so zooming in brings out finer features and zooming out keeps the main ones. Ø/R callouts and angle arcs also need to be in view.
+- Positions in a chain keep a minimum on-screen spacing (10 px at default detail). When a band's positions are too close, the weaker of the closest pair goes; equal positions go together, so a regular pattern (a row of slots) stays whole or is left out as a whole instead of being thinned at random.
+- Mirror-image matching only pairs features of the same kind (holes with holes, edges with edges).
 ## v0.2.6-scadkit.10
 
 - Angles in any view: each major slanted face gets an arc drawn in 3D at its foot, from the nearest axis-aligned plane up to the face (e.g. 25° for a back leaning off vertical), so angles also show in iso and other oblique views, and for compound tilts. Shown while the camera is within 80° of square-on to the arc, if the face is not hidden. Replaces the edge-on-only angle marks and the marks on slanted dimension rows.
