@@ -4,6 +4,11 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.6
+
+- Tilted geometry: planes at an angle (with at least 2% of the surface) get an auxiliary frame aligned to them, so slanted features get aligned dimensions (true lengths along and across the slant) and an angle mark against the nearest X/Y/Z axis, e.g. 25°. These show within 20° of looking along or square-on to the tilted frame. Holes and radii on tilted faces are found too.
+- Feature positions closer than 1.2% of the part size merge (chamfer edges and slivers no longer make 1 / 62 / 1 chains); bounding-box ends are kept.
+
 ## v0.2.6-scadkit.5
 
 - Remove the keyboard shortcuts (views, projection, dimensions).

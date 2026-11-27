@@ -24,6 +24,74 @@ export function otherAxes(k) {
   return [(k + 1) % 3, (k + 2) % 3].sort();
 }
 
+const FRAME_MIN_AREA = 0.02; // a tilted plane must cover this share of the surface
+const FRAME_MAX = 3; // auxiliary frames at most
+const FRAME_MERGE_COS = Math.cos((2 * Math.PI) / 180);
+
+// Auxiliary frames for tilted geometry. Groups triangles by plane orientation; each
+// tilted (not axis-aligned) orientation with enough area becomes a rotated coordinate
+// frame whose z axis is that plane's normal and whose x axis is the coordinate axis most
+// perpendicular to it (exactly that axis when the plane is tilted about it). Planes
+// whose normal matches an axis of an existing frame (e.g. the seat and back of a part
+// leaned as a whole) share that frame.
+// Returns rotation matrices (rows = frame axes) mapping model coordinates to frame
+// coordinates.
+export function findFrames(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.index;
+  const triCount = index ? index.count / 3 : pos.count / 3;
+  const corner = (t, c) => (index ? index.getX(3 * t + c) : 3 * t + c);
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const groups = new Map();
+  let total = 0;
+  for (let t = 0; t < triCount; t++) {
+    a.fromBufferAttribute(pos, corner(t, 0));
+    b.fromBufferAttribute(pos, corner(t, 1));
+    c.fromBufferAttribute(pos, corner(t, 2));
+    const n = b.sub(a).cross(c.sub(a));
+    const area = n.length() / 2;
+    if (area === 0) continue;
+    total += area;
+    n.normalize();
+    // one orientation per plane, whichever way the face points
+    const big = [n.x, n.y, n.z].reduce((m, v) => (Math.abs(v) > Math.abs(m) ? v : m));
+    if (big < 0) n.negate();
+    if (Math.abs(big) > 0.9998) continue; // axis-aligned: the primary frame covers it
+    const key = `${Math.round(n.x * 200)},${Math.round(n.y * 200)},${Math.round(n.z * 200)}`;
+    const g = groups.get(key) || { area: 0, n: new THREE.Vector3() };
+    g.area += area;
+    g.n.addScaledVector(n, area);
+    groups.set(key, g);
+  }
+
+  const frames = [];
+  const sorted = [...groups.values()].sort((x, y) => y.area - x.area);
+  for (const g of sorted) {
+    if (g.area < FRAME_MIN_AREA * total || frames.length >= FRAME_MAX) break;
+    const n = g.n.clone().normalize();
+    if (frames.some((f) => f.axes.some((ax) => Math.abs(ax.dot(n)) > FRAME_MERGE_COS))) {
+      continue;
+    }
+    const axis = AXES.reduce((m, v) => (Math.abs(v.dot(n)) < Math.abs(m.dot(n)) ? v : m));
+    const x = axis.clone().addScaledVector(n, -axis.dot(n)).normalize();
+    const y = n.clone().cross(x).normalize();
+    frames.push({ axes: [x, y, n] });
+  }
+  return frames.map(({ axes: [x, y, z] }) =>
+    new THREE.Matrix3().set(x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z)
+  );
+}
+
+// Copy of the geometry with positions rotated by m (same triangles / index).
+export function transformGeometry(geometry, m) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', geometry.getAttribute('position').clone().applyMatrix3(m));
+  if (geometry.index) g.setIndex(geometry.index.clone());
+  return g;
+}
+
 export function extractFeatures(geometry) {
   const pos = geometry.getAttribute('position');
   const index = geometry.index;
