@@ -84,6 +84,49 @@ export function findFrames(geometry) {
   );
 }
 
+const SLOPE_MIN_AREA = 0.005; // a slanted plane must cover this share of the surface
+
+// Flat slanted faces: triangles grouped by plane (orientation and offset), for faces
+// that are not square to X/Y/Z. Returns [{n: [x,y,z], area, pts: [[x,y,z], ...]}],
+// largest first; curved surfaces split into many small planes and drop out.
+export function findSlopes(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.index;
+  const triCount = index ? index.count / 3 : pos.count / 3;
+  const corner = (t, c) => (index ? index.getX(3 * t + c) : 3 * t + c);
+  geometry.computeBoundingBox();
+  const size = geometry.boundingBox.getSize(new THREE.Vector3());
+  const ext = Math.max(size.x, size.y, size.z) || 1;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const groups = new Map();
+  let total = 0;
+  for (let t = 0; t < triCount; t++) {
+    a.fromBufferAttribute(pos, corner(t, 0));
+    b.fromBufferAttribute(pos, corner(t, 1));
+    c.fromBufferAttribute(pos, corner(t, 2));
+    const n = b.clone().sub(a).cross(c.clone().sub(a));
+    const area = n.length() / 2;
+    if (area === 0) continue;
+    total += area;
+    n.normalize();
+    if (Math.max(Math.abs(n.x), Math.abs(n.y), Math.abs(n.z)) > 0.9998) continue;
+    const off = n.dot(a);
+    const key = `${Math.round(n.x * 300)},${Math.round(n.y * 300)},${Math.round(n.z * 300)},${Math.round(off / (ext * 0.002))}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { n: n.toArray(), area: 0, pts: [] };
+      groups.set(key, g);
+    }
+    g.area += area;
+    g.pts.push(a.toArray(), b.toArray(), c.toArray());
+  }
+  return [...groups.values()]
+    .filter((g) => g.area >= SLOPE_MIN_AREA * total)
+    .sort((x, y) => y.area - x.area);
+}
+
 // Copy of the geometry with positions rotated by m (same triangles / index).
 export function transformGeometry(geometry, m) {
   const g = new THREE.BufferGeometry();

@@ -4,6 +4,12 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.9
+
+- Angle dimensions: large flat slanted faces seen edge-on in a front/side/top view get an angle mark at their foot, against the nearest axis (e.g. 30° for a ramp, 20° for a face leaning 20° off vertical). Faces shorter than 10% of the part (small chamfers) and faces hidden from the view are left out; parallel faces (both sides of a leaning plate) are marked once; at most 4 per view, shown within 25° of face-on.
+- Slanted (auxiliary) rows now measure only the slanted faces themselves: the true length along each face and the thickness between parallel slanted faces. Near-parallel slanted rows (within 10°) are drawn once.
+- Less clutter at an angle: chain dimensions show only within 20° of face-on (auxiliary: 10°); further round, only the overall sizes remain.
+- Dimensions that would make the view hard to read are shed: a row whose text would sit on the part falls back to the overall size, then is dropped. Slanted rows also try the other side of the part, and are dropped when their lines run across the part or across X/Y/Z rows, write over other labels, or need extension lines longer than a quarter of the view. Radius callouts whose leader runs back across the part, is very long or ends off-screen are dropped; hole callouts always stay.
 ## v0.2.6-scadkit.8
 
 - No cap on how many positions an axis gets: every position with enough weight is dimensioned, so a row of slots, ribs or holes shows in full (previously at most 4 per axis, and chains over 14 positions fell back to the overall size). Each edge adds a fixed weight to its position on top of its length, so several edges lining up in one plane count strongly.

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { AXES, extractFeatures, findFrames, otherAxes, transformGeometry } from './features.js';
+import { AXES, extractFeatures, findFrames, findSlopes, otherAxes, transformGeometry } from './features.js';
 
 // Blueprint-style dimensions drawn as an SVG overlay.
 //
@@ -36,6 +36,16 @@ const ARROW = 7;
 const FONT = 11;
 const CHAR_W = 6.4;
 const ANGLE_R = 34; // px radius of angle marks
+const ANGLE_MIN_LEN = 0.1; // slanted faces shorter than this share of the part get no angle
+const MAX_ANGLES = 4; // angle marks per view at most
+// Chain dimensions only this close to face-on (auxiliary: AUX_FULL_DEG); beyond it the
+// view keeps just the overall sizes, which stay readable at an angle.
+const CHAIN_DEG = 20;
+const CLAIM_DEG = 10;
+const MASK_SCALE = 4;
+const FROM_PART_PX = 12;
+const EXT_MAX = 0.25; // slanted rows with longer extension lines (share of the view) are shed
+const LEADER_MAX = 0.3; // R callouts with a longer leader (share of the view) are shed // px per cell of the model mask (keeps dimension text off the part)
 const SVGNS = 'http://www.w3.org/2000/svg';
 
 // World-space direction to the camera -> view name (world is Y-up after the up-axis rotation).
@@ -82,6 +92,7 @@ export class Dimensions {
       return;
     }
     const g = mesh.geometry;
+    this.slopes = findSlopes(g);
     this.frames.push(this.makeFrame(g, new THREE.Matrix3(), true));
     for (const m of findFrames(g)) {
       this.frames.push(this.makeFrame(g, m, false));
@@ -91,10 +102,22 @@ export class Dimensions {
   makeFrame(g, m, primary) {
     const geometry = primary ? g : transformGeometry(g, m);
     const inv = m.clone().invert(); // rotation: the transpose
+    // Auxiliary frames: the offsets (frame z) of the slanted faces that define the frame.
+    const planes = [];
+    if (!primary) {
+      const z = new THREE.Vector3(0, 0, 1).applyMatrix3(inv);
+      const p = new THREE.Vector3();
+      for (const g of this.slopes) {
+        if (Math.abs(z.dot(new THREE.Vector3(...g.n))) > 0.9995) {
+          planes.push(p.set(...g.pts[0]).applyMatrix3(m).z);
+        }
+      }
+    }
     return {
       primary,
       m,
       inv,
+      planes,
       geometry,
       features: extractFeatures(geometry),
       views: new Map(),
@@ -163,7 +186,8 @@ export class Dimensions {
     // Strict on purpose: an edge that only peeks out along the outline of a nearer face
     // (e.g. an inner wall seen through the top of the front wall) coincides with that
     // face's own edge, which is dimensioned instead.
-    return (p) => {
+    // slack: extra depth allowance (for faces seen edge-on, whose neighbours are nearer).
+    return (p, slack = 0) => {
       v.set(p[0], p[1], p[2]).project(cam);
       const x = Math.floor(((v.x + 1) / 2) * W);
       const y = Math.floor(((v.y + 1) / 2) * H);
@@ -172,7 +196,7 @@ export class Dimensions {
         for (let dx = -1; dx <= 1; dx++) {
           const xx = x + dx;
           const yy = y + dy;
-          if (xx >= 0 && yy >= 0 && xx < W && yy < H && buf[(yy * W + xx) * 4] * far < depth - tol) {
+          if (xx >= 0 && yy >= 0 && xx < W && yy < H && buf[(yy * W + xx) * 4] * far < depth - tol - slack) {
             return false;
           }
         }
@@ -192,7 +216,11 @@ export class Dimensions {
     const lerp = (a, b, t) => [0, 1, 2].map((c) => a[c] + (b[c] - a[c]) * t);
     const fraction = (pts) => pts.filter(visible).length / pts.length;
 
-    const lines = F.lines.filter((l) =>
+    // Auxiliary frames dimension the slanted faces themselves (their true lengths, holes in
+    // them, the thickness between parallel ones): only edges lying in those faces count.
+    const tolP = F.ext * 0.003;
+    const onPlane = (p) => frame.planes.some((c) => Math.abs(p[2] - c) < tolP);
+    const lines = (frame.primary ? F.lines : F.lines.filter((l) => onPlane(l.a) && onPlane(l.b))).filter((l) =>
       l.axis === k
         ? visible(near(l.a, l.b))
         : [0.2, 0.5, 0.8].filter((t) => visible(lerp(l.a, l.b, t))).length >= 2
@@ -258,6 +286,7 @@ export class Dimensions {
       i,
       j,
       stations,
+      angles: frame.primary ? this.findAngles(F, k, s, visible) : [],
       // Callouts: the most repeated / largest few; radii tiny next to the part are noise.
       circles: rankGroups(groupCurves(circles.filter((c) => c.axis === k), i, j), MAX_HOLE_GROUPS),
       arcs: rankGroups(
@@ -267,6 +296,93 @@ export class Dimensions {
     };
     frame.views.set(key, data);
     return data;
+  }
+
+  // Major angles in the view along k: large flat slanted faces seen edge-on (as a line),
+  // measured against the nearest of the two view axes. Parallel faces (both sides of a
+  // leaning plate) give one angle; the longest few are kept.
+  findAngles(F, k, s, visible) {
+    const [i, j] = otherAxes(k);
+    const found = new Map();
+    for (const g of this.slopes || []) {
+      const n = g.n;
+      if (Math.abs(n[k]) > 0.02) continue;
+      const d = [0, 0, 0];
+      const nl = Math.hypot(n[i], n[j]);
+      d[i] = -n[j] / nl;
+      d[j] = n[i] / nl;
+      let uMin = Infinity;
+      let uMax = -Infinity;
+      let base = null;
+      let front = -Infinity;
+      for (const p of g.pts) {
+        const u = p[i] * d[i] + p[j] * d[j];
+        if (u < uMin) {
+          uMin = u;
+          base = p;
+        }
+        uMax = Math.max(uMax, u);
+        front = Math.max(front, s * p[k]);
+      }
+      const len = uMax - uMin;
+      if (len < ANGLE_MIN_LEN * F.ext) continue;
+      const at = (u) => {
+        const q = [0, 0, 0];
+        q[k] = s * front;
+        q[i] = base[i] + d[i] * (u - uMin);
+        q[j] = base[j] + d[j] * (u - uMin);
+        return q;
+      };
+      const seen = [0.2, 0.5, 0.8].filter((t) => visible(at(uMin + t * len), F.ext * 0.03)).length;
+      if (seen < 2) continue;
+      const fromI = (Math.atan2(Math.abs(d[j]), Math.abs(d[i])) * 180) / Math.PI;
+      const ref = fromI <= 45 ? i : j;
+      const deg = fromI <= 45 ? fromI : 90 - fromI;
+      if (deg < 0.5) continue;
+      // orientation key: parallel faces share it
+      const key = Math.round(((((Math.atan2(d[j], d[i]) * 180) / Math.PI) % 180) + 180) % 180 * 2);
+      const prev = found.get(key);
+      if (!prev || prev.len < len) {
+        found.set(key, { deg, ref, a: at(uMin), b: at(uMax), len });
+      }
+    }
+    return [...found.values()].sort((x, y) => y.len - x.len).slice(0, MAX_ANGLES);
+  }
+
+  // Screen mask of the model from the current camera (quarter resolution), to keep
+  // dimension text off the part. Returns (screen point) -> true when over the model.
+  modelMask(w, h) {
+    const viewer = this.viewer;
+    const r = viewer.renderer;
+    const W = Math.max(1, Math.round(w / MASK_SCALE));
+    const H = Math.max(1, Math.round(h / MASK_SCALE));
+    const material = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(viewer.mesh.geometry, material);
+    mesh.matrixAutoUpdate = false;
+    viewer.mesh.updateWorldMatrix(true, false);
+    mesh.matrix.copy(viewer.mesh.matrixWorld);
+    mesh.matrixWorld.copy(viewer.mesh.matrixWorld);
+    const scene = new THREE.Scene();
+    scene.add(mesh);
+    const rt = new THREE.WebGLRenderTarget(W, H);
+    const buf = new Uint8Array(W * H * 4);
+    const prevTarget = r.getRenderTarget();
+    const prevColor = r.getClearColor(new THREE.Color());
+    const prevAlpha = r.getClearAlpha();
+    r.setRenderTarget(rt);
+    r.setClearColor(0x000000, 1);
+    r.clear();
+    r.render(scene, viewer.camera);
+    r.readRenderTargetPixels(rt, 0, 0, W, H, buf);
+    r.setRenderTarget(prevTarget);
+    r.setClearColor(prevColor, prevAlpha);
+    rt.dispose();
+    material.dispose();
+    return (p) => {
+      const x = Math.floor(p.x / MASK_SCALE);
+      const y = H - 1 - Math.floor(p.y / MASK_SCALE);
+      return x >= 0 && y >= 0 && x < W && y < H && buf[(y * W + x) * 4] > 127;
+    };
   }
 
   // --- per-frame drawing -------------------------------------------------------------
@@ -322,18 +438,17 @@ export class Dimensions {
     this.lastKey = key;
 
     // Each direction is dimensioned once, by the most face-on view that contains it.
-    const dirKey = (v) => {
-      const big = [v.x, v.y, v.z].reduce((m, c) => (Math.abs(c) > Math.abs(m) ? c : m));
-      const u = big < 0 ? v.clone().negate() : v;
-      return [u.x, u.y, u.z].map((c) => Math.round(c * 500)).join(',');
-    };
-    const claimed = new Set();
+    // Slanted directions within CLAIM_DEG of one already dimensioned are skipped too:
+    // two nearly parallel rows only overlap.
+    const claimed = [];
     const list = shown.map((v) => {
       const data = this.viewData(v.frame, v.k, v.s);
       const axes = [data.i, data.j].filter((A) => {
-        const dk = dirKey(v.frame.axesLocal[A]);
-        if (claimed.has(dk)) return false;
-        claimed.add(dk);
+        if (data.stations[A].length < 2) return false; // nothing to draw: claims nothing
+        const d = v.frame.axesLocal[A];
+        const limit = v.frame.primary ? 0.9998 : Math.cos((CLAIM_DEG * Math.PI) / 180);
+        if (claimed.some((c) => Math.abs(c.dot(d)) > limit)) return false;
+        claimed.push(d);
         return true;
       });
       return { ...v, data, axes };
@@ -367,7 +482,7 @@ export class Dimensions {
       return { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h };
     };
 
-    const record = { view: '', views: [], dims: [], labels: [] };
+    const record = { view: '', views: [], dims: [], labels: [], angles: [], shed: [] };
     if (list[0].frame.primary && list[0].angle <= 10) {
       record.view = this.viewName(list[0].k, list[0].s);
     }
@@ -380,6 +495,78 @@ export class Dimensions {
         const v = new THREE.Vector3(n & 1 ? B.max.x : B.min.x, n & 2 ? B.max.y : B.min.y, n & 4 ? B.max.z : B.min.z);
         topLimit = Math.min(topLimit, projLocal(v).y);
       }
+    }
+
+    // Keep dimension text off the part: a label that would sit on the model sheds its row.
+    const mask = this.modelMask(w, h);
+    const overModel = (mid, along, tw) =>
+      [-0.5, 0, 0.5].some((t) => mask(add(mid, along, t * tw))) || mask(add(mid, { x: -along.y, y: along.x }, 4));
+    // A line running across the part (its last 2 px aside). fromPart: the line starts at
+    // a feature on the part (extension line, leader), so it may overlap the part for its
+    // first FROM_PART_PX, but not run along or across it beyond that.
+    const crossesModel = (p0, p1, fromPart = false) => {
+      const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const n = Math.max(2, Math.ceil(len / (2 * MASK_SCALE)));
+      let onLen = 0;
+      for (let m = 1; m < n; m++) {
+        const t = m / n;
+        if ((1 - t) * len < 2) continue;
+        if (!mask({ x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t })) continue;
+        if (!fromPart) return true;
+        if (t * len > FROM_PART_PX) onLen += len / n;
+        if (onLen > FROM_PART_PX) return true;
+      }
+      return false;
+    };
+    // Label boxes placed so far (screen, axis-aligned around the rotated text); slanted
+    // rows that would write over them or run through them are shed.
+    const placed = [];
+    const placedLines = []; // X/Y/Z dimension lines: slanted rows may not cross them
+    const segsCross = (a, b, c, d) => {
+      const cr = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+      return cr(a, b, c) * cr(a, b, d) < 0 && cr(c, d, a) * cr(c, d, b) < 0;
+    };
+    const crossesRows = (p0, p1) => placedLines.some(([c, d]) => segsCross(p0, p1, c, d));
+    const boxOf = (mid, along, tw) => {
+      const ax = Math.abs(along.x);
+      const ay = Math.abs(along.y);
+      return { x: mid.x, y: mid.y, hx: (ax * tw) / 2 + ay * 7 + 2, hy: (ay * tw) / 2 + ax * 7 + 2 };
+    };
+    const inBox = (p) => placed.some((b) => Math.abs(p.x - b.x) < b.hx && Math.abs(p.y - b.y) < b.hy);
+    const boxesMeet = (a) => placed.some((b) => Math.abs(a.x - b.x) < a.hx + b.hx && Math.abs(a.y - b.y) < a.hy + b.hy);
+    const lineHitsLabel = (p0, p1) => {
+      const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const n = Math.max(2, Math.ceil(len / 4));
+      for (let m = 0; m <= n; m++) {
+        if (inBox({ x: p0.x + ((p1.x - p0.x) * m) / n, y: p0.y + ((p1.y - p0.y) * m) / n })) return true;
+      }
+      return false;
+    };
+    // Angle arc from dirP (reference axis, dashed) to dirA (the slanted line) at apex.
+    const angleMark = (out, apex, dirP, dirA, R, text) => {
+      const s0 = add(apex, dirP, R);
+      const s1 = add(apex, dirA, R);
+      const sweep = dirP.x * dirA.y - dirP.y * dirA.x > 0 ? 1 : 0;
+      const pe = add(apex, dirP, R + 10);
+      out.push(
+        `<line x1="${apex.x.toFixed(1)}" y1="${apex.y.toFixed(1)}" x2="${pe.x.toFixed(1)}" y2="${pe.y.toFixed(1)}" stroke="${color}" stroke-width="0.6" stroke-dasharray="3 2"/>`
+      );
+      out.push(
+        `<path d="M ${s0.x.toFixed(1)} ${s0.y.toFixed(1)} A ${R.toFixed(1)} ${R.toFixed(1)} 0 0 ${sweep} ${s1.x.toFixed(1)} ${s1.y.toFixed(1)}" fill="none" stroke="${color}" stroke-width="0.8"/>`
+      );
+      const bis = unit({ x: dirP.x + dirA.x, y: dirP.y + dirA.y });
+      const tp = add(apex, bis, R + 12);
+      out.push(
+        `<text x="${tp.x.toFixed(1)}" y="${tp.y.toFixed(1)}" fill="${color}" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="${bg}" stroke-width="3">${text}</text>`
+      );
+      record.labels.push(text);
+      placed.push({ x: tp.x, y: tp.y, hx: text.length * 3.5 + 3, hy: 9 });
+      return tp;
+    };
+    // Angles the X/Y/Z views mark on the geometry; slanted rows don't repeat them.
+    const angleTexts = new Set();
+    for (const v of list) {
+      if (v.frame.primary && v.angle <= CALLOUT_DEG) v.data.angles.forEach((g) => angleTexts.add(`${fmt(g.deg)}°`));
     }
 
     // ---- pass 1: dimension rows ----
@@ -451,72 +638,120 @@ export class Dimensions {
                 ? sMax.y < sMin.y
                 : sMax.x > sMin.x;
         }
-        const side = useMax ? bMax : bMin;
-
-        const chain = st.length > 2;
-        const overallRow = chain ? 1 : 0;
-        // Offsets are laid out in model units along B (outward), sized from the pixel
-        // scale at the edge, so that the drawing stays consistent in perspective.
-        const outward = useMax ? 1 : -1;
+        const chainOK = view.angle <= (frame.primary ? CHAIN_DEG : AUX_FULL_DEG);
         const step = F.ext * 0.1;
-        const q0 = proj(pt(A, aMid, B, side));
-        const q1 = proj(pt(A, aMid, B, side + outward * step));
-        const pxPerUnit = Math.hypot(q1.x - q0.x, q1.y - q0.y) / step || 1;
-        const o = unit({ x: q1.x - q0.x, y: q1.y - q0.y });
-        const bAt = (b, px) => b + (outward * px) / pxPerUnit;
-        // Slanted rows that land below or left of the part start beyond the X/Y/Z rows there.
-        const gap = !frame.primary && (o.y > 0.4 || o.x < -0.4) ? GAP + 2 * ROW + 10 : GAP;
-        const rowPoint = (a, row, extra = 0) => proj(pt(A, a, B, bAt(side, gap + row * ROW + extra)));
+        // Row placement on one side of the part. Offsets are laid out in model units along
+        // B (outward), sized from the pixel scale at the edge, so that the drawing stays
+        // consistent in perspective.
+        const layoutFor = (useMax, far = false) => {
+          const side = useMax ? bMax : bMin;
+          const outward = useMax ? 1 : -1;
+          const q0 = proj(pt(A, aMid, B, side));
+          const q1 = proj(pt(A, aMid, B, side + outward * step));
+          const pxPerUnit = Math.hypot(q1.x - q0.x, q1.y - q0.y) / step || 1;
+          const o0 = unit({ x: q1.x - q0.x, y: q1.y - q0.y });
+          const bAt = (b, px) => b + (outward * px) / pxPerUnit;
+          // far: start beyond the X/Y/Z rows (slanted rows below or left of the part).
+          const gap = far ? GAP + 2 * ROW + 10 : GAP;
+          const rowPoint = (a, row, extra = 0) => proj(pt(A, a, B, bAt(side, gap + row * ROW + extra)));
+          return { useMax, side, o0, bAt, gap, rowPoint };
+        };
         const note = (p) => {
           if (!frame.primary) topLimit = Math.min(topLimit, p.y - 8);
         };
 
-        // extension lines
-        st.forEach((s, idx) => {
-          const isEnd = idx === 0 || idx === st.length - 1;
-          const row = isEnd ? overallRow : 0;
-          const nearB = s.b0 === null ? side : useMax ? s.b1 : s.b0;
-          const from = proj(pt(A, s.a, B, bAt(nearB, EXT_GAP)));
-          const to = rowPoint(s.a, row, EXT_OVER);
-          out.push(line(from, to, color, 0.6));
-          note(to);
-        });
-
-        const segment = (a0, a1, row, stagger) => {
-          const p0 = rowPoint(a0, row);
-          const p1 = rowPoint(a1, row);
-          const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-          const text = fmt(a1 - a0);
-          const tw = text.length * CHAR_W + 6;
-          out.push(line(p0, p1, color, 1));
-          const u = unit({ x: p1.x - p0.x, y: p1.y - p0.y });
-          const inside = len >= 2 * ARROW + 4;
-          out.push(arrow(p1, inside ? u : { x: -u.x, y: -u.y }, color));
-          out.push(arrow(p0, inside ? { x: -u.x, y: -u.y } : u, color));
-          if (!inside) {
-            out.push(line(add(p0, u, -2 * ARROW), add(p1, u, 2 * ARROW), color, 1));
-          }
-          let mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
-          if (len < tw + 2 * ARROW) {
-            mid = add(mid, o, stagger ? 10 : -10);
-          }
-          out.push(label(mid, along, text, color, bg));
-          note(mid);
-          record.dims.push({
-            axis: frame.primary ? 'XYZ'[A] : `F${fi}${'xyz'[A]}`,
-            from: round(a0),
-            to: round(a1),
-            value: text,
+        // The rows for this axis; chain = false gives the overall dimension only.
+        // hits counts labels that would sit on the part.
+        const build = (chain, L) => {
+          const { useMax, side, o0, bAt, rowPoint } = L;
+          const o = [];
+          const dims = [];
+          const marks = [];
+          const boxes = [];
+          const segs = [];
+          let hits = 0;
+          const overallRow = chain ? 1 : 0;
+          st.forEach((s, idx) => {
+            const isEnd = idx === 0 || idx === st.length - 1;
+            if (!chain && !isEnd) return;
+            const row = isEnd ? overallRow : 0;
+            const nearB = s.b0 === null ? side : useMax ? s.b1 : s.b0;
+            const from = proj(pt(A, s.a, B, bAt(nearB, EXT_GAP)));
+            const to = rowPoint(s.a, row, EXT_OVER);
+            o.push(line(from, to, color, 0.6));
+            // slanted rows: extension lines that run back across the part make it unreadable
+            if (!frame.primary && (crossesModel(from, to, true) || Math.hypot(to.x - from.x, to.y - from.y) > EXT_MAX * Math.min(w, h))) hits++;
+            marks.push(to);
           });
-        };
-
-        if (chain) {
-          for (let n = 0; n + 1 < st.length; n++) {
-            segment(st[n].a, st[n + 1].a, 0, n % 2 === 1);
+          const segment = (a0, a1, row, stagger) => {
+            const p0 = rowPoint(a0, row);
+            const p1 = rowPoint(a1, row);
+            const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+            const text = fmt(a1 - a0);
+            const tw = text.length * CHAR_W + 6;
+            o.push(line(p0, p1, color, 1));
+            const u = unit({ x: p1.x - p0.x, y: p1.y - p0.y });
+            const inside = len >= 2 * ARROW + 4;
+            o.push(arrow(p1, inside ? u : { x: -u.x, y: -u.y }, color));
+            o.push(arrow(p0, inside ? { x: -u.x, y: -u.y } : u, color));
+            if (!inside) {
+              o.push(line(add(p0, u, -2 * ARROW), add(p1, u, 2 * ARROW), color, 1));
+            }
+            let mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+            if (len < tw + 2 * ARROW) {
+              mid = add(mid, o0, stagger ? 10 : -10);
+            }
+            o.push(label(mid, along, text, color, bg));
+            if (overModel(mid, along, tw) || crossesModel(p0, p1)) hits++;
+            const box = boxOf(mid, along, tw);
+            if (!frame.primary && (boxesMeet(box) || lineHitsLabel(p0, p1) || crossesRows(p0, p1))) hits++;
+            segs.push([p0, p1]);
+            boxes.push(box);
+            marks.push(mid);
+            dims.push({
+              axis: frame.primary ? 'XYZ'[A] : `F${fi}${'xyz'[A]}`,
+              from: round(a0),
+              to: round(a1),
+              value: text,
+            });
+          };
+          if (chain) {
+            for (let n = 0; n + 1 < st.length; n++) {
+              segment(st[n].a, st[n + 1].a, 0, n % 2 === 1);
+            }
           }
+          segment(st[0].a, st[st.length - 1].a, overallRow, true);
+          return { o, dims, marks, boxes, segs, hits, overallRow };
+        };
+        // Try the full chain, then the overall size only; slanted rows also try the other
+        // side of the part. Nothing fits: shed this axis.
+        const layouts = frame.primary
+          ? [layoutFor(useMax)]
+          : [layoutFor(useMax), layoutFor(useMax, true), layoutFor(!useMax), layoutFor(!useMax, true)];
+        let built = null;
+        let L = null;
+        for (const chain of chainOK && st.length > 2 ? [true, false] : [false]) {
+          for (const cand of layouts) {
+            const b = build(chain, cand);
+            if (!b.hits) {
+              built = b;
+              L = cand;
+              break;
+            }
+          }
+          if (built) break;
         }
-        segment(st[0].a, st[st.length - 1].a, overallRow, true);
-
+        if (!built) {
+          record.shed.push(frame.primary ? 'XYZ'[A] : `F${fi}${'xyz'[A]}`);
+          continue;
+        }
+        const { side, bAt, gap, rowPoint } = L;
+        out.push(...built.o);
+        record.dims.push(...built.dims);
+        built.marks.forEach(note);
+        placed.push(...built.boxes);
+        if (frame.primary) placedLines.push(...built.segs);
+        const overallRow = built.overallRow;
         // Angle mark: how far this slanted axis is from the nearest X/Y/Z axis lying
         // in the same view plane. Drawn at the start of the outer dimension line.
         if (!frame.primary && !angleDone) {
@@ -544,25 +779,31 @@ export class Dimensions {
             const rq = proj(apex3.map((c, n) => c + refF.getComponent(n) * step));
             let dirP = unit({ x: rq.x - apex.x, y: rq.y - apex.y });
             if (dirP.x * dirA.x + dirP.y * dirA.y < 0) dirP = { x: -dirP.x, y: -dirP.y };
-            const s0 = add(apex, dirP, ANGLE_R);
-            const s1 = add(apex, dirA, ANGLE_R);
-            const sweep = dirP.x * dirA.y - dirP.y * dirA.x > 0 ? 1 : 0;
-            out.push(
-              `<line x1="${apex.x.toFixed(1)}" y1="${apex.y.toFixed(1)}" x2="${add(apex, dirP, ANGLE_R + 10).x.toFixed(1)}" y2="${add(apex, dirP, ANGLE_R + 10).y.toFixed(1)}" stroke="${color}" stroke-width="0.6" stroke-dasharray="3 2"/>`
-            );
-            out.push(
-              `<path d="M ${s0.x.toFixed(1)} ${s0.y.toFixed(1)} A ${ANGLE_R} ${ANGLE_R} 0 0 ${sweep} ${s1.x.toFixed(1)} ${s1.y.toFixed(1)}" fill="none" stroke="${color}" stroke-width="0.8"/>`
-            );
-            const bis = unit({ x: dirP.x + dirA.x, y: dirP.y + dirA.y });
-            const tp = add(apex, bis, ANGLE_R + 12);
             const text = `${fmt(deg)}°`;
-            out.push(
-              `<text x="${tp.x.toFixed(1)}" y="${tp.y.toFixed(1)}" fill="${color}" text-anchor="middle" dominant-baseline="central" paint-order="stroke" stroke="${bg}" stroke-width="3">${text}</text>`
-            );
-            note(tp);
-            record.labels.push(text);
+            if (!angleTexts.has(text)) {
+              note(angleMark(out, apex, dirP, dirA, ANGLE_R, text));
+            }
             angleDone = true;
           }
+        }
+      }
+      // Major angles: arcs at the end of slanted faces seen edge-on (X/Y/Z views close to
+      // face-on only; further round, the projected angle no longer matches the value).
+      if (frame.primary && view.angle <= CALLOUT_DEG) {
+        for (const ang of data.angles) {
+          const pa = proj(ang.a);
+          const pb = proj(ang.b);
+          // apex at the lower end on screen (the foot of a leaning face), else the left end
+          const first = Math.abs(pa.y - pb.y) > 1 ? pa.y > pb.y : pa.x < pb.x;
+          const [P0, P1, a3] = first ? [pa, pb, ang.a] : [pb, pa, ang.b];
+          const segLen = Math.hypot(P1.x - P0.x, P1.y - P0.y);
+          if (segLen < 2 * ANGLE_R) continue;
+          const dirA = unit({ x: P1.x - P0.x, y: P1.y - P0.y });
+          const rq = proj(offset(a3, ang.ref, F.ext * 0.1));
+          let dirP = unit({ x: rq.x - P0.x, y: rq.y - P0.y });
+          if (dirP.x * dirA.x + dirP.y * dirA.y < 0) dirP = { x: -dirP.x, y: -dirP.y };
+          angleMark(out, P0, dirP, dirA, Math.min(ANGLE_R * 1.4, segLen * 0.4), `${fmt(ang.deg)}°`);
+          record.angles.push(fmt(ang.deg));
         }
       }
       dimsOut.push(`<g opacity="${view.opacity.toFixed(3)}">${out.join('')}</g>`);
@@ -582,12 +823,20 @@ export class Dimensions {
       const proj = (p) => projLocal(tmp.set(p[0], p[1], p[2]).applyMatrix3(frame.inv));
       const H = i; // centre-mark size only
       const out = [];
-      const leader = (anchor, sideNo, text) => {
+      // Returns false (and draws nothing) when the leader would run across the part.
+      const leader = (anchor, sideNo, text, canShed = true) => {
         const dir = corners[sideNo];
         const right = sideNo === 0;
-        const yRow = topLimit - 16 - 16 * rowsUsed[sideNo]++;
+        const yRow = topLimit - 16 - 16 * rowsUsed[sideNo];
         const p1 = add(anchor, dir, Math.max(12, (anchor.y - yRow) / -dir.y));
         const p2 = { x: p1.x + (right ? 10 : -10), y: p1.y };
+        const tooLong = Math.hypot(p1.x - anchor.x, p1.y - anchor.y) > LEADER_MAX * Math.min(w, h);
+        const offScreen = right ? p2.x + text.length * CHAR_W + 6 > w : p2.x - text.length * CHAR_W - 6 < 0;
+        if (canShed && (tooLong || offScreen || crossesModel(anchor, p1, true) || mask(p2))) {
+          record.shed.push(text);
+          return false;
+        }
+        rowsUsed[sideNo]++;
         out.push(line(p1, anchor, color, 0.8));
         out.push(line(p1, p2, color, 0.8));
         out.push(arrow(anchor, { x: -dir.x, y: -dir.y }, color));
@@ -597,6 +846,7 @@ export class Dimensions {
           }" dominant-baseline="central" paint-order="stroke" stroke="${bg}" stroke-width="3">${text}</text>`
         );
         record.labels.push(text);
+        return true;
       };
       const localId = (c) => {
         const v = new THREE.Vector3(...c.center).applyMatrix3(frame.inv);
@@ -620,7 +870,7 @@ export class Dimensions {
         const dir = corners[sideNo];
         const rep = best(members, (c) => c._s.x * dir.x + c._s.y * dir.y);
         const n = members.length;
-        leader(add(rep._s, dir, rep._rs), sideNo, `${n > 1 ? n + '× ' : ''}Ø${fmt(2 * g.r)}`);
+        leader(add(rep._s, dir, rep._rs), sideNo, `${n > 1 ? n + '× ' : ''}Ø${fmt(2 * g.r)}`, false); // holes: always labelled
       }
       for (const g of data.arcs) {
         const members = g.members.filter((c) => !drawn.has(localId(c)));
