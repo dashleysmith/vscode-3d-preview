@@ -4,6 +4,10 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.14
+
+- Tilted frames also use faces square to their other tilted axis (the top of a leaning lip), so a lip's height reads seat to top (6), not seat to the start of its chamfer.
+- The X/Y/Z rows leave out a tilted piece's corner only when its tilted frame measured both of its coordinates (a lone lip height no longer removes every corner at seat level).
 ## v0.2.6-scadkit.13
 
 - Tilted pieces are measured in their own frame again, square to their faces: the thickness of a leaning lip or plate and the gap between them, as one chain run across the open space between them (the lowest-cost spot with short extension lines), and lengths along them. A tilted frame draws its chain or nothing (its overall alone says little); the X/Y/Z rows then leave out the corners it measured. A slant length the tilted rows already give is not repeated; slant lengths are placed after the rows.

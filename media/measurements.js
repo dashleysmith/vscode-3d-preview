@@ -132,14 +132,17 @@ export class Measurements {
   makeFrame(g, m, primary) {
     const geometry = primary ? g : transformGeometry(g, m);
     const inv = m.clone().invert(); // rotation: the transpose
-    // Auxiliary frames: the offsets (frame z) of the slanted faces that define the frame.
+    // Auxiliary frames: the slanted faces square to the frame's tilted axes (y, z), as
+    // { k: frame axis, at: offset } (the faces of a leaning plate, the top of a lip).
     const planes = [];
     if (!primary) {
-      const z = new THREE.Vector3(0, 0, 1).applyMatrix3(inv);
       const p = new THREE.Vector3();
-      for (const g of this.slopes) {
-        if (Math.abs(z.dot(new THREE.Vector3(...g.n))) > 0.9995) {
-          planes.push(p.set(...g.pts[0]).applyMatrix3(m).z);
+      for (const k of [1, 2]) {
+        const ax = AXES[k].clone().applyMatrix3(inv);
+        for (const g of this.slopes) {
+          if (Math.abs(ax.dot(new THREE.Vector3(...g.n))) > 0.9995) {
+            planes.push({ k, at: p.set(...g.pts[0]).applyMatrix3(m).getComponent(k) });
+          }
         }
       }
     }
@@ -299,7 +302,7 @@ export class Measurements {
     // Auxiliary frames measurement the slanted faces themselves (their true lengths, holes in
     // them, the thickness between parallel ones): only edges lying in those faces count.
     const tolP = F.ext * 0.003;
-    const onPlane = (p) => frame.planes.some((c) => Math.abs(p[2] - c) < tolP);
+    const onPlane = (p) => frame.planes.some((c) => Math.abs(p[c.k] - c.at) < tolP);
     const lines = (frame.primary ? F.lines : F.lines.filter((l) => onPlane(l.a) && onPlane(l.b))).filter((l) =>
       l.axis === k
         ? visible(near(l.a, l.b))
@@ -880,13 +883,15 @@ export class Measurements {
       for (const A of axes) {
         const B = A === i ? j : i;
         const pxPerA = lenOf[A] / F.ext;
-        // corners of tilted plates at positions their own frame's rows measured are left out
-        const measured = (s) =>
-          auxDrawn.some((r) => {
-            if (r.fi !== s.owner) return false;
-            const v = new THREE.Vector3(...s.p).applyMatrix3(this.frames[r.fi].m).getComponent(r.A);
-            return r.at.some((x) => Math.abs(x - v) < this.frames[r.fi].features.ext * 1e-3);
-          });
+        // corners of tilted plates whose position across both of their frame's tilted axes
+        // that frame's rows measured are left out
+        const measured = (s) => {
+          const f = this.frames[s.owner];
+          const v = new THREE.Vector3(...s.p).applyMatrix3(f.m);
+          return [1, 2].every((k) =>
+            auxDrawn.some((r) => r.fi === s.owner && r.A === k && r.at.some((x) => Math.abs(x - v.getComponent(k)) < f.features.ext * 1e-3))
+          );
+        };
         const cands = data.stations[A].filter((s) => !(s.owner >= 0 && measured(s)));
         let st = this.pickStations(cands, frame, A, B, win, pxPerA);
         const inView = (p, m = 0) => p.x >= m && p.y >= m && p.x <= w - m && p.y <= h - m;
