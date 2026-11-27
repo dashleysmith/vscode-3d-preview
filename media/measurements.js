@@ -94,6 +94,7 @@ export class Measurements {
     this.viewer = viewer;
     this.params = viewer.params.measurements;
     this.frames = [];
+    this.stale = false; // the model changed and hasn't been analysed yet
     this.lastKey = '';
     this.last = null; // what was drawn last frame (for tests / debugging)
     this.angleCands = [];
@@ -108,7 +109,8 @@ export class Measurements {
     return this.frames.length ? this.frames[0].features : null;
   }
 
-  // (Re)analyse the current mesh. Call after loading a model.
+  // Call after loading a model. The analysis itself waits until measurements are shown
+  // (analyse(), from update()), so a model viewed without them costs nothing.
   rebuild() {
     this.lastKey = '';
     this.angleCands = [];
@@ -116,6 +118,12 @@ export class Measurements {
       if (!f.primary) f.geometry.dispose();
     }
     this.frames = [];
+    this.stale = true;
+  }
+
+  // Analyse the current mesh: its features in the X/Y/Z frame and in each tilted frame.
+  analyse() {
+    this.stale = false;
     const mesh = this.viewer.mesh;
     if (!mesh) {
       return;
@@ -679,7 +687,12 @@ export class Measurements {
 
   update() {
     const viewer = this.viewer;
-    if (!this.params.enabled || !this.frames.length || !viewer.mesh || !viewer.mesh.parent) {
+    if (!this.params.enabled || !viewer.mesh || !viewer.mesh.parent) {
+      this.hide();
+      return;
+    }
+    if (this.stale) this.analyse();
+    if (!this.frames.length) {
       this.hide();
       return;
     }

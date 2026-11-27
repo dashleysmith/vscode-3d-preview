@@ -4,6 +4,9 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.16
+
+- The model is only analysed for measurements once Show measurements is turned on (and again after the file changes, only while they're shown), so viewing without measurements costs nothing extra.
 ## v0.2.6-scadkit.15
 
 - Control panel rearranged: a "Camera" folder (was "Camera views") holds Camera controls, Projection and the view buttons; a "Measurements" folder holds Show measurements, Measurement detail and Measurement color.
