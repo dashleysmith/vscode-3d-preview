@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import * as fs from 'fs';
 import { MeshDocument } from './meshDocument';
 import { disposeAll, getNonce } from './utils';
 
@@ -89,15 +90,34 @@ export class MeshViewProvider implements vscode.CustomReadonlyEditorProvider<Mes
       document.uri.scheme == 'file' &&
       vscode.workspace.getConfiguration('3dpreview').get('hotReload', true)
     ) {
-      const watcher = vscode.workspace.createFileSystemWatcher(
-        document.uri.fsPath,
-        true,
-        false,
-        true
-      );
-
-      watcher.onDidChange(() => this.postMessage(webviewPanel, { type: 'modelRefresh' }));
-      webviewPanel.onDidDispose(() => watcher.dispose());
+      // Watch the folder with Node rather than vscode.workspace.createFileSystemWatcher:
+      // VS Code's watcher honours files.watcherExclude, and generated meshes usually live
+      // in an excluded build folder. Watching the folder (not the file) also survives
+      // tools that replace the file instead of rewriting it. Debounced so that a file
+      // still being written is not loaded half-way.
+      const dir = path.dirname(document.uri.fsPath);
+      const base = path.basename(document.uri.fsPath).toLowerCase();
+      let timer: NodeJS.Timeout | undefined;
+      let watcher: fs.FSWatcher | undefined;
+      try {
+        watcher = fs.watch(dir, (_event, filename) => {
+          if (filename && filename.toString().toLowerCase() !== base) {
+            return;
+          }
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            if (fs.existsSync(document.uri.fsPath)) {
+              this.postMessage(webviewPanel, { type: 'modelRefresh' });
+            }
+          }, 400);
+        });
+      } catch (e) {
+        console.warn(`3dpreview: cannot watch ${dir}: ${e}`);
+      }
+      webviewPanel.onDidDispose(() => {
+        clearTimeout(timer);
+        watcher?.close();
+      });
     }
   }
 

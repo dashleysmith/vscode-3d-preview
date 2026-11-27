@@ -4,6 +4,12 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.3
+
+- Dimensions no longer need an exact axis view: each axis view is drawn until it is nearly edge-on (full up to 50° off its axis, gone at 68°), so oblique and iso views show two or three at once. Each axis is dimensioned once, by the most face-on view, in the bounding-box face nearest the camera. Ø/R callouts appear within 25° of face-on.
+- Alt + left drag snaps the camera to the nearest axis view (keeps zoom and target).
+- Hot reload works: the extension watches the file's folder with Node (VS Code's watcher skipped excluded folders such as `build/`), and the viewer swaps in the new mesh without resetting the camera. The viewer previously ignored the reload message.
+
 ## v0.2.6-scadkit.2
 
 - Blueprint-style dimensions (`3dpreview.showDimensions`, key `D`). Shown while the camera looks along a coordinate axis (within 10°, fading out from 4°): overall size, chain dimensions between visible features (axis-aligned sharp edges, hole centres, edge-on cylinders), hole diameters (`4× Ø3.2`) and fillet radii (`4× R2`). Features hidden behind other geometry from that direction are left out, using a depth render of the mesh. Values are in file units and file coordinates. Colour: `3dpreview.dimensionColor`.

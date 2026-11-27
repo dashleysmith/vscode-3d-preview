@@ -3,13 +3,18 @@ import { AXES, extractFeatures, otherAxes } from './features.js';
 
 // Blueprint-style dimensions drawn as an SVG overlay.
 //
-// Shown only while the camera looks (nearly) along one of the file's coordinate axes.
-// For that view direction, features hidden behind other geometry are dropped using a
-// depth render of the mesh along the same axis (computed once per direction, cached).
+// Each of the three axis views (front/back, left/right, top/bottom; whichever side faces
+// the camera) is drawn unless the camera sees it nearly edge-on, so around 45 degrees two
+// or three views show at once. Each axis is dimensioned once, by the most face-on view.
+// For each view direction, features hidden behind other geometry are dropped using a
+// depth render of the mesh along that axis (computed once per direction, cached).
 // Values are in file units, measured in the model's own (local) coordinate system.
 
-const FULL_DEG = 4; // fully opaque within this angle from an axis view
-const HIDE_DEG = 10; // hidden beyond this angle
+const FULL_DEG = 50; // a view is fully opaque up to this angle from its axis
+const HIDE_DEG = 68; // and gone from this angle (edge-on is 90)
+// Ø/R callouts and centre marks only from views this close to face-on: at steeper angles
+// the features they point at may be hidden from the actual camera.
+const CALLOUT_DEG = 25;
 const DEPTH_RES = 1024; // depth-render resolution along the longer side
 const MAX_CHAIN = 14; // more stations than this: show the overall dimension only
 const GAP = 18; // px from the part outline to the first dimension line
@@ -221,17 +226,22 @@ export class Dimensions {
     const cam = viewer.camera;
     const toLocal = viewer.model.quaternion.clone().invert();
     const fwd = cam.getWorldDirection(new THREE.Vector3()).applyQuaternion(toLocal);
-    let k = 0;
-    for (let c = 1; c < 3; c++) {
-      if (Math.abs(fwd.getComponent(c)) > Math.abs(fwd.getComponent(k))) k = c;
+
+    // Every axis view that is not close to edge-on, most face-on first.
+    const shown = [];
+    for (let k = 0; k < 3; k++) {
+      const f = fwd.getComponent(k);
+      const angle = (Math.acos(Math.min(1, Math.abs(f))) * 180) / Math.PI;
+      if (angle < HIDE_DEG) {
+        const opacity = angle <= FULL_DEG ? 1 : 1 - (angle - FULL_DEG) / (HIDE_DEG - FULL_DEG);
+        shown.push({ k, s: f < 0 ? 1 : -1, angle, opacity });
+      }
     }
-    const angle = (Math.acos(Math.min(1, Math.abs(fwd.getComponent(k)))) * 180) / Math.PI;
-    if (angle > HIDE_DEG) {
+    if (shown.length === 0) {
       this.hide();
       return;
     }
-    const s = fwd.getComponent(k) < 0 ? 1 : -1;
-    const opacity = angle <= FULL_DEG ? 1 : 1 - (angle - FULL_DEG) / (HIDE_DEG - FULL_DEG);
+    shown.sort((a, b) => a.angle - b.angle);
 
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -250,7 +260,16 @@ export class Dimensions {
       return;
     }
     this.lastKey = key;
-    this.draw(this.viewData(k, s), opacity, w, h);
+
+    // Each axis is dimensioned once, by the most face-on view that contains it.
+    const claimed = new Set();
+    const list = shown.map((v) => {
+      const data = this.viewData(v.k, v.s);
+      const axes = [data.i, data.j].filter((A) => !claimed.has(A));
+      axes.forEach((A) => claimed.add(A));
+      return { ...v, data, axes };
+    });
+    this.draw(list, w, h);
   }
 
   hide() {
@@ -261,15 +280,15 @@ export class Dimensions {
     }
   }
 
-  draw(data, opacity, w, h) {
+  draw(list, w, h) {
     const viewer = this.viewer;
     const F = this.features;
     const cam = viewer.camera;
     const model = viewer.model;
-    const { k, i, j } = data;
     const center = F.bbox.getCenter(new THREE.Vector3());
-    const kc = center.getComponent(k);
     const tmp = new THREE.Vector3();
+    const color = this.params.color;
+    const bg = viewer.params.backgroundColor;
 
     // local point -> screen px
     const proj = (p) => {
@@ -277,156 +296,179 @@ export class Dimensions {
       model.localToWorld(tmp).project(cam);
       return { x: ((tmp.x + 1) / 2) * w, y: ((1 - tmp.y) / 2) * h };
     };
-    const pt = (A, a, B, b) => {
-      const p = [0, 0, 0];
-      p[k] = kc;
-      p[A] = a;
-      p[B] = b;
-      return p;
-    };
     const add = (p, d, t) => ({ x: p.x + d.x * t, y: p.y + d.y * t });
     const unit = (d) => {
       const l = Math.hypot(d.x, d.y) || 1;
       return { x: d.x / l, y: d.y / l };
     };
-
-    const out = [];
-    const color = this.params.color;
-    const bg = viewer.params.backgroundColor;
-    const record = { view: this.viewName(k, data.s), dims: [], labels: [] };
-
-    // Which in-plane axis reads horizontally on screen?
     const c0 = proj(center.toArray());
-    const dirOf = (A) => {
+    const rawDir = (A) => {
       const p = center.toArray();
       p[A] += F.ext;
       const q = proj(p);
-      return unit({ x: q.x - c0.x, y: q.y - c0.y });
+      return { x: q.x - c0.x, y: q.y - c0.y };
     };
-    const H = Math.abs(dirOf(i).x) >= Math.abs(dirOf(j).x) ? i : j;
+    const lenOf = [0, 1, 2].map((A) => Math.hypot(rawDir(A).x, rawDir(A).y));
+    const maxLen = Math.max(...lenOf) || 1;
 
-    for (const A of [i, j]) {
-      const B = A === i ? j : i;
-      const along = dirOf(A);
-      const bMin = F.bbox.min.getComponent(B);
-      const bMax = F.bbox.max.getComponent(B);
-      const aMid = center.getComponent(A);
-      const sMin = proj(pt(A, aMid, B, bMin));
-      const sMax = proj(pt(A, aMid, B, bMax));
-      // Horizontal dimensions go below the part, vertical ones to its left.
-      const useMax = A === H ? sMax.y > sMin.y : sMax.x < sMin.x;
-      const side = useMax ? bMax : bMin;
-      const o = unit(useMax ? { x: sMax.x - sMin.x, y: sMax.y - sMin.y } : { x: sMin.x - sMax.x, y: sMin.y - sMax.y });
-
-      const st = data.stations[A];
-      const chain = st.length > 2 && st.length <= MAX_CHAIN;
-      const overallRow = chain ? 1 : 0;
-      const rowPoint = (a, row) => add(proj(pt(A, a, B, side)), o, GAP + row * ROW);
-
-      // extension lines
-      st.forEach((s, idx) => {
-        const isEnd = idx === 0 || idx === st.length - 1;
-        const row = isEnd ? overallRow : 0;
-        const nearB = s.b0 === null ? side : useMax ? s.b1 : s.b0;
-        const from = add(proj(pt(A, s.a, B, nearB)), o, EXT_GAP);
-        const to = add(rowPoint(s.a, row), o, EXT_OVER);
-        out.push(line(from, to, color, 0.6));
-      });
-
-      const segment = (a0, a1, row, stagger) => {
-        const p0 = rowPoint(a0, row);
-        const p1 = rowPoint(a1, row);
-        const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-        const text = fmt(a1 - a0);
-        const tw = text.length * CHAR_W + 6;
-        out.push(line(p0, p1, color, 1));
-        const u = unit({ x: p1.x - p0.x, y: p1.y - p0.y });
-        const inside = len >= 2 * ARROW + 4;
-        out.push(arrow(p1, inside ? u : { x: -u.x, y: -u.y }, color));
-        out.push(arrow(p0, inside ? { x: -u.x, y: -u.y } : u, color));
-        if (!inside) {
-          out.push(line(add(p0, u, -2 * ARROW), add(p1, u, 2 * ARROW), color, 1));
-        }
-        let mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
-        if (len < tw + 2 * ARROW) {
-          mid = add(mid, o, stagger ? 10 : -10);
-        }
-        out.push(label(mid, along, text, color, bg));
-        record.dims.push({ axis: 'XYZ'[A], from: round(a0), to: round(a1), value: text });
-      };
-
-      if (chain) {
-        for (let n = 0; n + 1 < st.length; n++) {
-          segment(st[n].a, st[n + 1].a, 0, n % 2 === 1);
-        }
-      }
-      segment(st[0].a, st[st.length - 1].a, overallRow, true);
-    }
-
-    // Diameters and radii: callouts stacked in rows above the part (dimension rows sit
-    // below and to the left). Groups alternate between the top-right and top-left
-    // members; each leader runs at 45 degrees from that member up to its row.
+    // Callout rows above the whole part, shared by all views drawn this frame.
     let bbTop = Infinity;
-    for (const a of [F.bbox.min.getComponent(i), F.bbox.max.getComponent(i)]) {
-      for (const b of [F.bbox.min.getComponent(j), F.bbox.max.getComponent(j)]) {
-        bbTop = Math.min(bbTop, proj(pt(i, a, j, b)).y);
-      }
+    for (let n = 0; n < 8; n++) {
+      const p = [n & 1 ? F.bbox.max.x : F.bbox.min.x, n & 2 ? F.bbox.max.y : F.bbox.min.y, n & 4 ? F.bbox.max.z : F.bbox.min.z];
+      bbTop = Math.min(bbTop, proj(p).y);
     }
     const corners = [unit({ x: 1, y: -1 }), unit({ x: -1, y: -1 })];
     const rowsUsed = [0, 0];
     let groupNo = 0;
-    const leader = (anchor, side, text) => {
-      const dir = corners[side];
-      const right = side === 0;
-      const yRow = bbTop - 16 - 16 * rowsUsed[side]++;
-      const p1 = add(anchor, dir, Math.max(12, (anchor.y - yRow) / -dir.y));
-      const p2 = { x: p1.x + (right ? 10 : -10), y: p1.y };
-      out.push(line(p1, anchor, color, 0.8));
-      out.push(line(p1, p2, color, 0.8));
-      out.push(arrow(anchor, { x: -dir.x, y: -dir.y }, color));
-      out.push(
-        `<text x="${p2.x + (right ? 3 : -3)}" y="${p2.y}" fill="${color}" text-anchor="${
-          right ? 'start' : 'end'
-        }" dominant-baseline="central" paint-order="stroke" stroke="${bg}" stroke-width="3">${text}</text>`
-      );
-      record.labels.push(text);
-    };
-    const best = (members, score) => members.reduce((m, c) => (score(c) > score(m) ? c : m));
-    for (const g of data.circles) {
-      for (const c of g.members) {
-        const sc = proj(c.center);
-        const rs = Math.hypot(...['x', 'y'].map((a) => proj(offset(c.center, H, c.r))[a] - sc[a]));
-        const m = Math.min(rs * 0.5, 5);
-        out.push(line({ x: sc.x - m, y: sc.y }, { x: sc.x + m, y: sc.y }, color, 0.6));
-        out.push(line({ x: sc.x, y: sc.y - m }, { x: sc.x, y: sc.y + m }, color, 0.6));
-        c._s = sc;
-        c._rs = rs;
-      }
-      const side = groupNo++ % 2;
-      const dir = corners[side];
-      const rep = best(g.members, (c) => c._s.x * dir.x + c._s.y * dir.y);
-      leader(add(rep._s, dir, rep._rs), side, `${g.count > 1 ? g.count + '× ' : ''}Ø${fmt(2 * g.r)}`);
+
+    const record = { view: '', views: [], dims: [], labels: [] };
+    if (list[0].angle <= 10) {
+      record.view = this.viewName(list[0].k, list[0].s);
     }
-    for (const g of data.arcs) {
-      const side = groupNo++ % 2;
-      const dir = corners[side];
-      const rep = best(g.members, (c) => {
-        const p = proj(c.mid);
-        return p.x * dir.x + p.y * dir.y;
-      });
-      leader(proj(rep.mid), side, `${g.count > 1 ? g.count + '× ' : ''}R${fmt(g.r)}`);
+    const all = [];
+
+    for (const view of list) {
+      const { data, axes } = view;
+      const { k, i, j } = data;
+      // Dimensions lie in the bounding-box face nearest the camera.
+      const kc = view.s > 0 ? F.bbox.max.getComponent(k) : F.bbox.min.getComponent(k);
+      const out = [];
+      record.views.push(this.viewName(k, view.s));
+
+      const pt = (A, a, B, b) => {
+        const p = [0, 0, 0];
+        p[k] = kc;
+        p[A] = a;
+        p[B] = b;
+        return p;
+      };
+      const H = Math.abs(unit(rawDir(i)).x) >= Math.abs(unit(rawDir(j)).x) ? i : j;
+
+      for (const A of axes) {
+        const B = A === i ? j : i;
+        // Skip axes that are too foreshortened to read.
+        if (lenOf[A] < 0.3 * maxLen || lenOf[B] < 0.15 * maxLen) {
+          continue;
+        }
+        const along = unit(rawDir(A));
+        const bMin = F.bbox.min.getComponent(B);
+        const bMax = F.bbox.max.getComponent(B);
+        const aMid = center.getComponent(A);
+        const sMin = proj(pt(A, aMid, B, bMin));
+        const sMax = proj(pt(A, aMid, B, bMax));
+        // Horizontal dimensions go below the part, vertical ones to its left.
+        const useMax = A === H ? sMax.y > sMin.y : sMax.x < sMin.x;
+        const side = useMax ? bMax : bMin;
+        const o = unit(
+          useMax ? { x: sMax.x - sMin.x, y: sMax.y - sMin.y } : { x: sMin.x - sMax.x, y: sMin.y - sMax.y }
+        );
+
+        const st = data.stations[A];
+        const chain = st.length > 2 && st.length <= MAX_CHAIN;
+        const overallRow = chain ? 1 : 0;
+        const rowPoint = (a, row) => add(proj(pt(A, a, B, side)), o, GAP + row * ROW);
+
+        // extension lines
+        st.forEach((s, idx) => {
+          const isEnd = idx === 0 || idx === st.length - 1;
+          const row = isEnd ? overallRow : 0;
+          const nearB = s.b0 === null ? side : useMax ? s.b1 : s.b0;
+          const from = add(proj(pt(A, s.a, B, nearB)), o, EXT_GAP);
+          const to = add(rowPoint(s.a, row), o, EXT_OVER);
+          out.push(line(from, to, color, 0.6));
+        });
+
+        const segment = (a0, a1, row, stagger) => {
+          const p0 = rowPoint(a0, row);
+          const p1 = rowPoint(a1, row);
+          const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+          const text = fmt(a1 - a0);
+          const tw = text.length * CHAR_W + 6;
+          out.push(line(p0, p1, color, 1));
+          const u = unit({ x: p1.x - p0.x, y: p1.y - p0.y });
+          const inside = len >= 2 * ARROW + 4;
+          out.push(arrow(p1, inside ? u : { x: -u.x, y: -u.y }, color));
+          out.push(arrow(p0, inside ? { x: -u.x, y: -u.y } : u, color));
+          if (!inside) {
+            out.push(line(add(p0, u, -2 * ARROW), add(p1, u, 2 * ARROW), color, 1));
+          }
+          let mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+          if (len < tw + 2 * ARROW) {
+            mid = add(mid, o, stagger ? 10 : -10);
+          }
+          out.push(label(mid, along, text, color, bg));
+          record.dims.push({ axis: 'XYZ'[A], from: round(a0), to: round(a1), value: text });
+        };
+
+        if (chain) {
+          for (let n = 0; n + 1 < st.length; n++) {
+            segment(st[n].a, st[n + 1].a, 0, n % 2 === 1);
+          }
+        }
+        segment(st[0].a, st[st.length - 1].a, overallRow, true);
+      }
+
+      // Diameters and radii: callouts stacked in rows above the part (dimension rows
+      // sit below and to the left). Groups alternate between the top-right and top-left
+      // members; each leader runs at 45 degrees from that member up to its row.
+      const leader = (anchor, sideNo, text) => {
+        const dir = corners[sideNo];
+        const right = sideNo === 0;
+        const yRow = bbTop - 16 - 16 * rowsUsed[sideNo]++;
+        const p1 = add(anchor, dir, Math.max(12, (anchor.y - yRow) / -dir.y));
+        const p2 = { x: p1.x + (right ? 10 : -10), y: p1.y };
+        out.push(line(p1, anchor, color, 0.8));
+        out.push(line(p1, p2, color, 0.8));
+        out.push(arrow(anchor, { x: -dir.x, y: -dir.y }, color));
+        out.push(
+          `<text x="${p2.x + (right ? 3 : -3)}" y="${p2.y}" fill="${color}" text-anchor="${
+            right ? 'start' : 'end'
+          }" dominant-baseline="central" paint-order="stroke" stroke="${bg}" stroke-width="3">${text}</text>`
+        );
+        record.labels.push(text);
+      };
+      const best = (members, score) => members.reduce((m, c) => (score(c) > score(m) ? c : m));
+      const callouts = view.angle <= CALLOUT_DEG;
+      for (const g of callouts ? data.circles : []) {
+        for (const c of g.members) {
+          const sc = proj(c.center);
+          const rs = Math.hypot(...['x', 'y'].map((a) => proj(offset(c.center, H, c.r))[a] - sc[a]));
+          const m = Math.min(rs * 0.5, 5);
+          out.push(line({ x: sc.x - m, y: sc.y }, { x: sc.x + m, y: sc.y }, color, 0.6));
+          out.push(line({ x: sc.x, y: sc.y - m }, { x: sc.x, y: sc.y + m }, color, 0.6));
+          c._s = sc;
+          c._rs = rs;
+        }
+        const sideNo = groupNo++ % 2;
+        const dir = corners[sideNo];
+        const rep = best(g.members, (c) => c._s.x * dir.x + c._s.y * dir.y);
+        leader(add(rep._s, dir, rep._rs), sideNo, `${g.count > 1 ? g.count + '× ' : ''}Ø${fmt(2 * g.r)}`);
+      }
+      for (const g of callouts ? data.arcs : []) {
+        const sideNo = groupNo++ % 2;
+        const dir = corners[sideNo];
+        const rep = best(g.members, (c) => {
+          const p = proj(c.mid);
+          return p.x * dir.x + p.y * dir.y;
+        });
+        leader(proj(rep.mid), sideNo, `${g.count > 1 ? g.count + '× ' : ''}R${fmt(g.r)}`);
+      }
+
+      all.push(`<g opacity="${view.opacity.toFixed(3)}">${out.join('')}</g>`);
     }
 
-    out.push(
-      `<text x="12" y="${h - 12}" fill="${color}" font-size="12" letter-spacing="2">${record.view} VIEW</text>`
-    );
+    if (record.view) {
+      all.push(
+        `<text x="12" y="${h - 12}" fill="${color}" font-size="12" letter-spacing="2">${record.view} VIEW</text>`
+      );
+    }
 
     this.svg.setAttribute('width', w);
     this.svg.setAttribute('height', h);
     this.svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-    this.svg.style.opacity = opacity;
+    this.svg.style.opacity = 1;
     this.svg.style.display = 'block';
-    this.svg.innerHTML = out.join('');
+    this.svg.innerHTML = all.join('');
     this.last = record;
   }
 

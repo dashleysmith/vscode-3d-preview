@@ -145,6 +145,13 @@ class Viewer {
 
     // check extension
     this.setMesh(this.params.fileToLoad);
+
+    // Messages from the extension (hot reload when the file changes on disk)
+    window.addEventListener('message', (e) => {
+      if (e.data && e.data.type === 'modelRefresh') {
+        this.reloadMesh();
+      }
+    });
   }
 
   mainloop() {
@@ -370,8 +377,16 @@ class Viewer {
     } else {
       dist = (radius * 1.3) / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2));
     }
-    cam.position.copy(center).addScaledVector(dir, dist);
+    this.controls.target.copy(center);
+    this.orientCamera(dir, up, dist);
+  }
 
+  // Put the camera at `dist` from the controls' target along world direction `dir`
+  // (target -> camera), with `up` pointing up on screen.
+  orientCamera(dir, up, dist) {
+    const cam = this.camera;
+    const target = this.controls.target;
+    cam.position.copy(target).addScaledVector(dir, dist);
     if (this.params.cameraControls === 'orbit') {
       // OrbitControls always keeps world +Y up. For top/bottom views, nudge the camera
       // off the pole so that the requested screen-up results.
@@ -382,9 +397,97 @@ class Viewer {
     } else {
       cam.up.copy(up);
     }
-    cam.lookAt(center);
-    this.controls.target.copy(center);
+    cam.lookAt(target);
     this.controls.update();
+  }
+
+  // Alt + left drag: rotate like the normal controls, but the view snaps to the nearest
+  // axis view (front/back/left/right/top/bottom). Zoom and target are kept.
+  setupSnapDrag() {
+    const el = this.renderer.domElement;
+    const AXIS_DIRS = [
+      [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+    ].map((d) => new THREE.Vector3(...d));
+    const SPEED = 0.008; // radians per pixel
+    let drag = null;
+
+    const nearest = (v, candidates) =>
+      candidates.reduce((a, b) => (b.dot(v) > a.dot(v) ? b : a));
+
+    const snap = (dir) => {
+      const axis = nearest(dir, AXIS_DIRS);
+      // Side views keep world up; top/bottom keep whichever horizontal axis is
+      // closest to the screen-up the drag started with.
+      const up =
+        Math.abs(axis.y) > 0.5
+          ? nearest(drag.up, AXIS_DIRS.filter((d) => Math.abs(d.y) < 0.5))
+          : new THREE.Vector3(0, 1, 0);
+      const id = `${axis.toArray()}|${up.toArray()}`;
+      if (id !== drag.snapped) {
+        drag.snapped = id;
+        this.orientCamera(axis, up, drag.dist);
+      }
+    };
+
+    el.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (e.button !== 0 || !e.altKey || !this.controls) {
+          return;
+        }
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const cam = this.camera;
+        const target = this.controls.target;
+        drag = {
+          x: e.clientX,
+          y: e.clientY,
+          dir: cam.position.clone().sub(target).normalize(),
+          dist: cam.position.distanceTo(target),
+          up: new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion),
+          right: new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion),
+          snapped: null,
+        };
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          // not an active pointer (synthetic event); dragging still works inside the canvas
+        }
+        this.controls.enabled = false;
+        snap(drag.dir);
+      },
+      { capture: true }
+    );
+    el.addEventListener(
+      'pointermove',
+      (e) => {
+        if (!drag) {
+          return;
+        }
+        e.stopImmediatePropagation();
+        const dir = drag.dir
+          .clone()
+          .applyAxisAngle(drag.up, -(e.clientX - drag.x) * SPEED)
+          .applyAxisAngle(drag.right, -(e.clientY - drag.y) * SPEED);
+        snap(dir);
+      },
+      { capture: true }
+    );
+    const end = (e) => {
+      if (!drag) {
+        return;
+      }
+      e.stopImmediatePropagation();
+      drag = null;
+      this.controls.enabled = true;
+      try {
+        el.releasePointerCapture(e.pointerId);
+      } catch {
+        // was never captured
+      }
+    };
+    el.addEventListener('pointerup', end, { capture: true });
+    el.addEventListener('pointercancel', end, { capture: true });
   }
 
   onKeyDown(e) {
@@ -446,49 +549,111 @@ class Viewer {
     this.controls.update();
   }
 
+  // Turn whatever a loader returns into one BufferGeometry (indexed for meshes).
+  toGeometry(object, fileToLoad) {
+    let geometry = null;
+    let computeIndices = false;
+    if (object.isGeometry || object.isBufferGeometry) {
+      // Geometry or BufferGeometry
+      geometry = object;
+      if (utils.extname(fileToLoad) === '.stl') {
+        computeIndices = true;
+      }
+    } else if (object.isGroup) {
+      // merge geometries
+      geometry = BufferGeometryUtils.mergeGeometries(
+        object.children.map((child) => {
+          const g = child.geometry.clone().applyMatrix4(child.matrix);
+          g.deleteAttribute('normal');
+          g.deleteAttribute('uv');
+          return g;
+        })
+      );
+
+      if (!object.children[0].isPoints) {
+        const tolerance = utils.getBBoxMaxExtent(geometry) * 1e-6;
+        geometry = BufferGeometryUtils.mergeVertices(geometry, tolerance);
+      }
+    } else {
+      // expect object is THREE.Mesh or THREE.Points
+      geometry = object.geometry;
+    }
+
+    // add indices to mesh object if not exist
+    if (computeIndices) {
+      const nVerts = geometry.getAttribute('position').count;
+      const indices = Array.from({ length: nVerts }, (_, k) => k);
+      geometry.setIndex(indices);
+    }
+    return geometry;
+  }
+
+  // Hot reload: the file changed on disk. Swap the geometry in place and keep the camera,
+  // GUI state and view. The query string defeats the webview's resource cache.
+  reloadMesh() {
+    const fileToLoad = this.params.fileToLoad;
+    if (!this.points || this.reloading) {
+      this.reloadPending = !!this.points;
+      return;
+    }
+    this.reloading = true;
+    const sep = fileToLoad.includes('?') ? '&' : '?';
+    const url = `${fileToLoad}${sep}reload=${Date.now()}`;
+    const done = () => {
+      this.reloading = false;
+      if (this.reloadPending) {
+        this.reloadPending = false;
+        this.reloadMesh();
+      }
+    };
+    utils.createModelLoader(fileToLoad).load(
+      url,
+      (object) => {
+        try {
+          const geometry = this.toGeometry(object, fileToLoad);
+          const old = this.points.geometry;
+          this.points.geometry = geometry;
+          if (this.mesh) {
+            geometry.computeVertexNormals();
+            this.mesh.geometry = geometry;
+          }
+          if (this.wireframe) {
+            this.wireframe.geometry.dispose();
+            this.wireframe.geometry = new WireframeGeometry2(geometry);
+          }
+          old.dispose();
+          this.applyUpAxis();
+          if (this.axesHelper) {
+            this.model.remove(this.axesHelper);
+            this.axesHelper = null; // rebuilt at the new size
+          }
+          this.updateHelpers();
+          if (this.measure) {
+            this.measure.rebuildScale();
+          }
+          if (this.dimensions) {
+            this.dimensions.rebuild();
+          }
+        } catch (e) {
+          console.error(e);
+        }
+        done();
+      },
+      undefined,
+      (err) => {
+        console.warn('Reload failed, will retry on the next change', err);
+        done();
+      }
+    );
+  }
+
   setMesh(fileToLoad) {
     const self = this;
     const base = utils.basename(fileToLoad);
     const loader = utils.createModelLoader(fileToLoad);
 
     loader.load(fileToLoad, function (object) {
-      let geometry = null;
-      let computeIndices = false;
-      if (object.isGeometry || object.isBufferGeometry) {
-        // Geometry or BufferGeometry
-        console.log('The object is with type of "Geometry" or "BufferGeometry"');
-        geometry = object;
-        if (utils.extname(fileToLoad) === '.stl') {
-          computeIndices = true;
-        }
-      } else if (object.isGroup) {
-        // merge geometries
-        console.log('The object is with type of "THREE.Group"');
-        geometry = BufferGeometryUtils.mergeGeometries(
-          object.children.map((child) => {
-            const g = child.geometry.clone().applyMatrix4(child.matrix);
-            g.deleteAttribute('normal');
-            g.deleteAttribute('uv');
-            return g;
-          })
-        );
-
-        if (!object.children[0].isPoints) {
-          const tolerance = utils.getBBoxMaxExtent(geometry) * 1e-6;
-          geometry = BufferGeometryUtils.mergeVertices(geometry, tolerance);
-        }
-      } else {
-        // expect object is THREE.Mesh
-        console.log('The object is with type of "THREE.Mesh" or "THREE.Points"');
-        geometry = object.geometry;
-      }
-
-      // add indices to mesh object if not exist
-      if (computeIndices) {
-        const nVerts = geometry.getAttribute('position').count;
-        const indices = Array.from({ length: nVerts }, (_, k) => k);
-        geometry.setIndex(indices);
-      }
+      const geometry = self.toGeometry(object, fileToLoad);
 
       // mesh support
       const meshSupport = geometry.index !== null;
@@ -577,6 +742,13 @@ class Viewer {
     }
     window.addEventListener('resize', () => this.onWindowResize());
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
+    this.setupSnapDrag();
+    // Alt is used for snap-dragging; keep it from activating the browser/VS Code menu.
+    for (const type of ['keydown', 'keyup']) {
+      window.addEventListener(type, (e) => {
+        if (e.key === 'Alt') e.preventDefault();
+      });
+    }
 
     // Blueprint dimensions
     this.dimensions = new Dimensions(this);
