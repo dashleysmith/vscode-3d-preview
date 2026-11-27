@@ -8,6 +8,7 @@ import { WireframeGeometry2 } from './three/lines/WireframeGeometry2.js';
 import Stats from './three/libs/stats.module.js';
 import * as BufferGeometryUtils from './three/utils/BufferGeometryUtils.js';
 import * as utils from './utils.js';
+import { Measure } from './measure.js';
 
 // Largest on-screen point size (in pixels) when size attenuation is disabled.
 // The point size slider is mapped onto [0, MAX_POINT_PIXEL_SIZE] in that mode.
@@ -46,6 +47,14 @@ class Viewer {
       size: 2000,
       unit: 1,
     };
+    this.params.measure = {
+      enabled: false,
+      snap: this.params.measureSnap !== false,
+      showSize: this.params.showSize === true,
+      unit: this.params.measureUnit ?? 'mm',
+      clear: () => this.measure && this.measure.clear(),
+    };
+    this.measure = null;
 
     // Three JS instances
     this.renderer = new THREE.WebGLRenderer({
@@ -102,6 +111,9 @@ class Viewer {
     requestAnimationFrame(this.mainloop.bind(this));
     this.renderer.render(this.scene, this.camera);
     this.controls.update();
+    if (this.measure) {
+      this.measure.updateLabels();
+    }
     this.stats.end();
   }
 
@@ -499,6 +511,21 @@ class Viewer {
       .add(this.params.gridHelper, 'unit')
       .name('unit')
       .onChange(() => this.updateHelpers());
+
+    // Measuring
+    this.measure = new Measure(this);
+    const measureFolder = this.gui.addFolder('Measure');
+    measureFolder.open();
+    measureFolder
+      .add(this.params.measure, 'enabled')
+      .name('measure (click 2 pts)')
+      .onChange((v) => this.measure.setEnabled(v));
+    measureFolder.add(this.params.measure, 'snap').name('snap to vertices');
+    measureFolder
+      .add(this.params.measure, 'showSize')
+      .name('show size')
+      .onChange(() => this.measure.updateReadout());
+    measureFolder.add(this.params.measure, 'clear').name('clear measurements');
 
     if (this.params.hideControlsOnStart) {
       this.gui.close();

@@ -129,6 +129,9 @@ export class MeshViewProvider implements vscode.CustomReadonlyEditorProvider<Mes
       lightIntensity: config.get('lightIntensity', 1.0),
       cameraControls: config.get('cameraControls', 'trackball'),
       upAxis: config.get('upAxis', '+Y'),
+      measureUnit: config.get('measureUnit', 'mm'),
+      measureSnap: config.get('measureSnap', true),
+      showSize: config.get('showSize', false),
     };
     return `<meta id="vscode-3dviewer-data" data-settings="${JSON.stringify(initialData).replace(
       /"/g,
