@@ -4,6 +4,15 @@ All notable changes to the "vscode-3dpreview" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## v0.2.6-scadkit.12
+
+- Zoom adds detail: the detail used is the slider plus a zoom boost (each doubling of the part on screen adds one step, up to the most detail), so zooming in on a small piece shows what detail 5 shows, and zooming out sheds detail. The slider and the zoom are separate scales; neither leaves any kind of detail out for good.
+- Slanted faces get their angle and true length (an aligned measurement beside the edge) once they are large enough on screen, so smaller slanted faces appear as you zoom in. Curved surfaces' facets are not treated as slanted faces. Tilted-frame rows are replaced by these aligned lengths; tilted frames keep their Ø/R callouts.
+- Measurements that would obscure each other are left out at every detail level: when a label would sit on another label, or a line would run through one, the weakest position next to it goes (positions of equal weight in its band go together, so a regular pattern or mirror pair stays whole), then the row. Labels too short for their segment try either side, then beyond either end, before anything is dropped. Angles and slant lengths give way to rows; R leaders that cross the part or other measurements are dropped at any detail (detail 5 only allows longer leaders). Detail 5 now only keeps rows whose labels sit on the part.
+- Measurements seen full on come first: rows and angle arcs are placed in order of how square-on to the camera they are, so the more foreshortened ones give way.
+- Chamfers and bevels count for less: an edge beside a slanted flat face narrower than 8% of the part (a chamfer, bevel or facet strip) weighs as little as a tenth of a main edge, so the main sizes of each piece come first and chamfers appear as you zoom in. Narrow faces square to the axes (wall rims) keep full weight.
+- Chain bands are fitted to the spacing on their own, then the strongest are kept.
+- Hole and radius callouts are ranked per view and zoom.
 ## v0.2.6-scadkit.11
 
 - Renamed "dimensions" to "measurements" throughout. Settings: `3dpreview.showDimensions` → `3dpreview.showMeasurements`, `3dpreview.dimensionColor` → `3dpreview.measurementColor`, `3dpreview.dimensionDetail` → `3dpreview.measurementDetail` (the old names are no longer read). Control panel: Measurements, Measurement detail (now above the colour), Measurement color.

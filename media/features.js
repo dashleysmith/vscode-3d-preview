@@ -4,7 +4,8 @@ import * as THREE from 'three';
 //
 // Works on a welded, analysis-only copy of the triangle soup (STL carries no
 // connectivity), in the file's own coordinate system. Produces:
-//   lines   - sharp edges parallel to a coordinate axis
+//   lines   - sharp edges parallel to a coordinate axis; bevel is the width of the
+//             narrowest slanted flat face beside it (a chamfer or bevel strip), or Infinity
 //   circles - closed loops of sharp edges that fit a circle in an axis plane (holes, bosses)
 //   arcs    - open chains of sharp edges that fit a circular arc (rounded corners)
 // "Sharp" means the two adjacent faces meet at more than SHARP_ANGLE_DEG, which is above
@@ -17,6 +18,7 @@ const MIN_CIRCLE_POINTS = 8;
 const MIN_ARC_POINTS = 4; // 3 segments
 const MAX_ARC_STEP_DEG = 46; // larger steps are polygon corners, not a tessellated arc
 const MIN_ARC_SPAN_DEG = 20;
+const COPLANAR_DOT = 0.99999; // neighbouring triangles in one flat face
 
 export const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
 
@@ -84,11 +86,15 @@ export function findFrames(geometry) {
   );
 }
 
-const SLOPE_MIN_AREA = 0.005; // a slanted plane must cover this share of the surface
+const SLOPE_MIN_AREA = 0.0002; // a slanted plane must cover this share of the surface
+const SLOPE_SHARP_COS = Math.cos((20 * Math.PI) / 180); // a sharp edge turns more than this
+const SLOPE_SHARP_SHARE = 0.5; // of a face's outline, for it to count as a flat face
 
 // Flat slanted faces: triangles grouped by plane (orientation and offset), for faces
 // that are not square to X/Y/Z. Returns [{n: [x,y,z], area, pts: [[x,y,z], ...]}],
-// largest first; curved surfaces split into many small planes and drop out.
+// largest first. Small faces (chamfers) are kept for when the view zooms in on them;
+// facets of curved surfaces are left out: their outline is mostly soft edges, while a
+// real flat face is bounded mostly by sharp ones.
 export function findSlopes(geometry) {
   const pos = geometry.getAttribute('position');
   const index = geometry.index;
@@ -97,10 +103,15 @@ export function findSlopes(geometry) {
   geometry.computeBoundingBox();
   const size = geometry.boundingBox.getSize(new THREE.Vector3());
   const ext = Math.max(size.x, size.y, size.z) || 1;
+  const q = ext * 1e-6;
+  const vkey = (v) => `${Math.round(v.x / q)},${Math.round(v.y / q)},${Math.round(v.z / q)}`;
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
   const c = new THREE.Vector3();
   const groups = new Map();
+  const triGroup = [];
+  const triNormal = [];
+  const edges = new Map(); // "va|vb" (sorted) -> [triangle, ...]
   let total = 0;
   for (let t = 0; t < triCount; t++) {
     a.fromBufferAttribute(pos, corner(t, 0));
@@ -108,25 +119,54 @@ export function findSlopes(geometry) {
     c.fromBufferAttribute(pos, corner(t, 2));
     const n = b.clone().sub(a).cross(c.clone().sub(a));
     const area = n.length() / 2;
+    triNormal[t] = null;
     if (area === 0) continue;
     total += area;
     n.normalize();
+    triNormal[t] = n;
+    const ks = [vkey(a), vkey(b), vkey(c)];
+    const vs = [a.toArray(), b.toArray(), c.toArray()];
+    for (let e = 0; e < 3; e++) {
+      const [k0, k1] = [ks[e], ks[(e + 1) % 3]];
+      const ek = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+      let list = edges.get(ek);
+      if (!list) {
+        list = { tris: [], p: vs[e], q: vs[(e + 1) % 3] };
+        edges.set(ek, list);
+      }
+      list.tris.push(t);
+    }
     if (Math.max(Math.abs(n.x), Math.abs(n.y), Math.abs(n.z)) > 0.9998) continue;
     const off = n.dot(a);
     const key = `${Math.round(n.x * 300)},${Math.round(n.y * 300)},${Math.round(n.z * 300)},${Math.round(off / (ext * 0.002))}`;
     let g = groups.get(key);
     if (!g) {
-      g = { n: n.toArray(), area: 0, pts: [] };
+      g = { n: n.toArray(), area: 0, pts: [], outline: 0, sharp: 0 };
       groups.set(key, g);
     }
+    triGroup[t] = g;
     g.area += area;
-    g.pts.push(a.toArray(), b.toArray(), c.toArray());
+    g.pts.push(vs[0], vs[1], vs[2]);
+  }
+  // outline of each group: edges whose other triangle is in another group
+  for (const { tris, p, q: p2 } of edges.values()) {
+    if (tris.length !== 2) continue;
+    const [t0, t1] = tris;
+    const g0 = triGroup[t0];
+    const g1 = triGroup[t1];
+    if (g0 === g1) continue;
+    const len = Math.hypot(p[0] - p2[0], p[1] - p2[1], p[2] - p2[2]);
+    const sharp = triNormal[t0] && triNormal[t1] && triNormal[t0].dot(triNormal[t1]) < SLOPE_SHARP_COS;
+    for (const g of [g0, g1]) {
+      if (!g) continue;
+      g.outline += len;
+      if (sharp) g.sharp += len;
+    }
   }
   return [...groups.values()]
-    .filter((g) => g.area >= SLOPE_MIN_AREA * total)
+    .filter((g) => g.area >= SLOPE_MIN_AREA * total && g.sharp >= SLOPE_SHARP_SHARE * g.outline)
     .sort((x, y) => y.area - x.area);
 }
-
 // Copy of the geometry with positions rotated by m (same triangles / index).
 export function transformGeometry(geometry, m) {
   const g = new THREE.BufferGeometry();
@@ -168,6 +208,7 @@ export function extractFeatures(geometry) {
   const triCount = index ? index.count / 3 : pos.count / 3;
   const corner = (t, c) => remap[index ? index.getX(3 * t + c) : 3 * t + c];
   const normals = [];
+  const triIds = []; // per normal index: its three welded vertex ids
   const edges = new Map(); // a*nv+b (a<b) -> [triangle normal indices]
   const minArea2 = (ext * 1e-9) ** 2;
   for (let t = 0; t < triCount; t++) {
@@ -190,6 +231,7 @@ export function extractFeatures(geometry) {
     const len = Math.sqrt(len2);
     const ni = normals.length;
     normals.push([n[0] / len, n[1] / len, n[2] / len]);
+    triIds.push([a, b, c]);
     for (const [e0, e1] of [
       [a, b],
       [b, c],
@@ -204,6 +246,48 @@ export function extractFeatures(geometry) {
       }
     }
   }
+
+  // --- flat faces: triangles joined across edges where they are coplanar ----------
+  const parent = normals.map((_, n) => n);
+  const root = (n) => {
+    while (parent[n] !== n) n = parent[n] = parent[parent[n]];
+    return n;
+  };
+  const dot3 = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  for (const tris of edges.values()) {
+    if (tris.length === 2 && dot3(normals[tris[0]], normals[tris[1]]) > COPLANAR_DOT) {
+      parent[root(tris[0])] = root(tris[1]);
+    }
+  }
+  const faceVerts = new Map(); // face root -> vertex ids
+  normals.forEach((_, n) => {
+    const r = root(n);
+    if (!faceVerts.has(r)) faceVerts.set(r, new Set());
+    for (const id of triIds[n]) faceVerts.get(r).add(id);
+  });
+  // Width of a slanted face across an edge along axis k (Infinity for faces square to
+  // the axes: a thin wall rim is a main feature, a chamfer strip is not).
+  const widthCache = new Map();
+  const slantWidth = (n, k) => {
+    const nn = normals[n];
+    if (Math.max(Math.abs(nn[0]), Math.abs(nn[1]), Math.abs(nn[2])) > AXIS_DOT) return Infinity;
+    const r = root(n);
+    const key = r * 3 + k;
+    if (widthCache.has(key)) return widthCache.get(key);
+    const e = [0, 0, 0];
+    e[k] = 1;
+    const d = [nn[1] * e[2] - nn[2] * e[1], nn[2] * e[0] - nn[0] * e[2], nn[0] * e[1] - nn[1] * e[0]];
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const id of faceVerts.get(r)) {
+      const v = dot3(P(id), d);
+      lo = Math.min(lo, v);
+      hi = Math.max(hi, v);
+    }
+    const wd = (hi - lo) / (Math.hypot(d[0], d[1], d[2]) || 1);
+    widthCache.set(key, wd);
+    return wd;
+  };
 
   // --- sharp edges -------------------------------------------------------------
   const cosSharp = Math.cos((SHARP_ANGLE_DEG * Math.PI) / 180);
@@ -234,7 +318,7 @@ export function extractFeatures(geometry) {
       if (Math.abs(d[k]) / len > AXIS_DOT) axis = k;
     }
     if (axis >= 0) {
-      lines.push({ axis, a: pa, b: pb });
+      lines.push({ axis, a: pa, b: pb, bevel: Math.min(...tris.map((n) => slantWidth(n, axis))) });
     } else {
       link(a, b);
       link(b, a);
